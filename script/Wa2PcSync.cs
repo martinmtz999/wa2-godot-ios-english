@@ -3,9 +3,12 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 
-// PC save sync (user, 2026-10-18): the PC runs tools/pcsync/wa2sync.py (port repo), reached over
-// Tailscale. Config: pcsync.cfg in the user data folder (iOS: Documents), JSON
-// {"url": "http://100.x.y.z:8770", "key": "..."}; no file (or a bad one) = sync off, game unaffected.
+// PC save sync (user, 2026-10-18): the PC runs tools/pcsync/wa2sync.py (port repo). Config: pcsync.cfg in
+// the user data folder (iOS: Documents), JSON {"url": "http://<pc>.<tailnet>.ts.net:8770", "lan":
+// ["http://192.168.x.y:8770"], "key": "..."}; no file (or a bad one) = sync off, game unaffected.
+// At home the PC is reached directly over Wi-Fi (no VPN); the address it reports is remembered, so a
+// new one from the router arrives by itself. Otherwise Tailscale (the VPN may be switched on only while
+// the game is open, by an iOS Shortcut). Requests are signed (HMAC), the key itself never travels.
 // When the game starts, returns to the front, or opens the Load screen (and every 5 min, progress only):
 //  - progress (sys.sav read marks, CG unlocks, system flags) is merged both ways with a bitwise OR,
 //    so neither side loses a flag; only non-zero 256-byte chunks travel ("sparse");
@@ -21,7 +24,8 @@ public partial class Wa2PcSync : Node
 	private static Wa2PcSync _sync;
 	private Wa2EngineMain _e;
 	private HttpRequest _http;
-	private string _url, _key;
+	private string _url, _key, _base;
+	private readonly List<string> _lan = new();
 	private bool _busy, _ranOnce;
 	private ulong _lastRunMs;
 	private string _pendingNote = "", _lastLogged = "", _lastSentSha = "";
@@ -38,6 +42,7 @@ public partial class Wa2PcSync : Node
 			var cfg = v.VariantType == Variant.Type.Dictionary ? v.AsGodotDictionary() : null;
 			if (cfg == null || !cfg.ContainsKey("url") || !cfg.ContainsKey("key")) { e.BootLog("PcSync: off (pcsync.cfg unreadable)"); return; }
 			var s = new Wa2PcSync { _e = e, _url = cfg["url"].AsString().TrimEnd('/'), _key = cfg["key"].AsString(), Name = "Wa2PcSync" };
+			if (cfg.ContainsKey("lan")) foreach (var u in cfg["lan"].AsGodotArray()) s._lan.Add(u.AsString().TrimEnd('/'));
 			s._http = new HttpRequest { Timeout = 20, UseThreads = true };
 			s.AddChild(s._http);
 			e.AddChild(s);
@@ -63,24 +68,66 @@ public partial class Wa2PcSync : Node
 		_busy = true; _ranOnce = true; _lastRunMs = Time.GetTicksMsec();
 		try
 		{
-			if (why == "timer") { await SyncProgress(true); return; }   // progress only, and only when it changed
-			var (ok, code, body) = await Get("/v1/state");
-			// No connection yet: with the PC's *.ts.net name, Tailscale's VPN On Demand may only now be
-			// bringing the tunnel up (tailscale.com/kb/1291). Try twice more, 3 s apart.
-			for (int retry = 0; retry < 2 && !ok && code < 0; retry++)
-			{
-				await ToSignal(GetTree().CreateTimer(3), SceneTreeTimer.SignalName.Timeout);
-				(ok, code, body) = await Get("/v1/state");
-			}
-			if (!ok) { Log($"PC not reachable ({code})"); return; }
-			var v = Json.ParseString(body.GetStringFromUtf8());
-			if (v.VariantType != Variant.Type.Dictionary) { Log("PC answer unreadable"); return; }
-			var state = v.AsGodotDictionary();
+			// every 5 min: progress only, only when it changed, to the address that worked last time
+			if (why == "timer") { if (_base != null) await SyncProgress(true); return; }
+			var (state, code) = await FindPc();
+			if (state == null) { _base = null; Log(code == 1 ? "PC not found (an address answered, not the sync program)" : $"PC not reachable ({code})"); return; }
 			await SyncProgress(false);
 			await SyncSaves(state);
 		}
 		catch (Exception ex) { Log($"{why}: error {ex.Message}"); }
 		finally { _busy = false; ShowNoteIfIdle(); }
+	}
+
+	// The home address(es) first (remembered from the PC's last answer, then pcsync.cfg), 3 s each, then
+	// the Tailscale name, tried three times 3 s apart (VPN On Demand or a Shortcut may only now be bringing
+	// the tunnel up, tailscale.com/kb/1291). Only an answer of our own server counts (a stranger's
+	// device can have the same 192.168 address on another Wi-Fi).
+	private async Task<(Godot.Collections.Dictionary state, long code)> FindPc()
+	{
+		var tries = new List<string>();
+		foreach (string u in RememberedLan()) if (!tries.Contains(u)) tries.Add(u);
+		foreach (string u in _lan) if (!tries.Contains(u)) tries.Add(u);
+		tries.Remove(_url);
+		long code = 0;
+		foreach (string u in tries)
+		{
+			_base = u;
+			var (ok, c, body) = await Call("/v1/state", HttpClient.Method.Get, null, 3);
+			var st = ok ? State(body) : null;
+			if (st != null) return (st, 200);
+			code = ok ? 1 : c;                       // 1: something answered, but not the sync program
+		}
+		_base = _url;
+		for (int i = 0; i < 3; i++)
+		{
+			if (i > 0) await ToSignal(GetTree().CreateTimer(3), SceneTreeTimer.SignalName.Timeout);
+			var (ok, c, body) = await Call("/v1/state", HttpClient.Method.Get, null, 20);
+			var st = ok ? State(body) : null;
+			if (st != null) return (st, 200);
+			code = ok ? 1 : c;
+			if (c >= 0) break;                       // the PC answered (e.g. 403): retrying will not help
+		}
+		return (null, code);
+	}
+
+	private static Godot.Collections.Dictionary State(byte[] body)
+	{
+		var v = Json.ParseString(body.GetStringFromUtf8());
+		if (v.VariantType != Variant.Type.Dictionary) return null;
+		var d = v.AsGodotDictionary();
+		return d.ContainsKey("version") && d.ContainsKey("slots") && d.ContainsKey("known") ? d : null;
+	}
+
+	private List<string> RememberedLan()
+	{
+		var list = new List<string>();
+		string recPath = _e.SavPath + "pcsync.json";
+		if (!FileAccess.FileExists(recPath)) return list;
+		var v = Json.ParseString(FileAccess.GetFileAsString(recPath));
+		if (v.VariantType != Variant.Type.Dictionary || !v.AsGodotDictionary().ContainsKey("lan")) return list;
+		foreach (var u in v.AsGodotDictionary()["lan"].AsGodotArray()) list.Add(u.AsString().TrimEnd('/'));
+		return list;
 	}
 
 	// ---- progress ----
@@ -156,6 +203,7 @@ public partial class Wa2PcSync : Node
 		rec ??= new Godot.Collections.Dictionary();
 		foreach (string k in new[] { "slots", "skipped", "hashes" })
 			if (!rec.ContainsKey(k)) rec[k] = new Godot.Collections.Dictionary();
+		if (state.ContainsKey("lan")) rec["lan"] = state["lan"];      // the PC's home address now
 		var mine = rec["slots"].AsGodotDictionary();
 		var skippedRec = rec["skipped"].AsGodotDictionary();
 		var hashes = rec["hashes"].AsGodotDictionary();       // slot -> "mtime size sha": hash a file only when it changed
@@ -267,13 +315,20 @@ public partial class Wa2PcSync : Node
 	}
 
 	// ---- HTTP ----
-	private async Task<(bool ok, long code, byte[] body)> Get(string p) => await Call(p, HttpClient.Method.Get, null);
-	private async Task<(bool ok, long code, byte[] body)> Send(string p, byte[] data) => await Call(p, HttpClient.Method.Post, data);
+	private async Task<(bool ok, long code, byte[] body)> Get(string p) => await Call(p, HttpClient.Method.Get, null, 20);
+	private async Task<(bool ok, long code, byte[] body)> Send(string p, byte[] data) => await Call(p, HttpClient.Method.Post, data, 20);
 
-	private async Task<(bool ok, long code, byte[] body)> Call(string p, HttpClient.Method m, byte[] data)
+	// Signed request to the address found by FindPc: X-WA2-Auth = "<unix s>.<hex HMAC-SHA256(key,
+	// "<s>\n<METHOD>\n<path>\n<hex SHA-256 of body>")>" (wa2sync.py checks it within 5 minutes).
+	private async Task<(bool ok, long code, byte[] body)> Call(string p, HttpClient.Method m, byte[] data, double timeout)
 	{
-		string[] headers = { "X-WA2-Key: " + _key, "X-WA2-Sparse: 1", "Content-Type: application/octet-stream" };
-		Error err = data == null ? _http.Request(_url + p, headers, m) : _http.RequestRaw(_url + p, headers, m, data);
+		string ts = ((long)Time.GetUnixTimeFromSystem()).ToString();
+		string msg = $"{ts}\n{(m == HttpClient.Method.Post ? "POST" : "GET")}\n{p}\n{Sha(data ?? Array.Empty<byte>())}";
+		string sig = new Crypto().HmacDigest(HashingContext.HashType.Sha256, _key.ToUtf8Buffer(), msg.ToUtf8Buffer()).HexEncode();
+		string[] headers = { $"X-WA2-Auth: {ts}.{sig}", "X-WA2-Sparse: 1", "Content-Type: application/octet-stream" };
+		_http.Timeout = timeout;
+		string url = (_base ?? _url) + p;
+		Error err = data == null ? _http.Request(url, headers, m) : _http.RequestRaw(url, headers, m, data);
 		if (err != Error.Ok) return (false, (long)err, Array.Empty<byte>());
 		var r = await ToSignal(_http, HttpRequest.SignalName.RequestCompleted);
 		long result = r[0].AsInt64(), code = r[1].AsInt64();
