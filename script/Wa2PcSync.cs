@@ -65,6 +65,13 @@ public partial class Wa2PcSync : Node
 		{
 			if (why == "timer") { await SyncProgress(true); return; }   // progress only, and only when it changed
 			var (ok, code, body) = await Get("/v1/state");
+			// No connection yet: with the PC's *.ts.net name, Tailscale's VPN On Demand may only now be
+			// bringing the tunnel up (tailscale.com/kb/1291). Try twice more, 3 s apart.
+			for (int retry = 0; retry < 2 && !ok && code < 0; retry++)
+			{
+				await ToSignal(GetTree().CreateTimer(3), SceneTreeTimer.SignalName.Timeout);
+				(ok, code, body) = await Get("/v1/state");
+			}
 			if (!ok) { Log($"PC not reachable ({code})"); return; }
 			var v = Json.ParseString(body.GetStringFromUtf8());
 			if (v.VariantType != Variant.Type.Dictionary) { Log("PC answer unreadable"); return; }
