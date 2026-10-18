@@ -456,6 +456,9 @@ public partial class Wa2EngineMain : Control
 		{
 			Back();
 		}
+		// Back in the app: fetch new PC saves and progress (Wa2PcSync; at most every 15 s).
+		if (what == NotificationApplicationResumed || what == NotificationApplicationFocusIn)
+			Wa2PcSync.Request("resume");
 		// iOS can close a backgrounded app: save first (slot Wa2Quick.AutoSlot).
 		if (what == NotificationApplicationPaused || what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut)
 		{
@@ -930,6 +933,8 @@ public void ClickAdv(bool click = false)
 				{
 					InitGame();
 					BootLog("Process:InitGame ok");
+					Wa2PcSync.Attach(this);   // PC save sync (pcsync.cfg; off without it)
+					Wa2PcSync.Request("start");
 				}
 				catch (System.Exception e)
 				{
@@ -1004,7 +1009,7 @@ public void ClickAdv(bool click = false)
 	public int SkipKind = 0;
 	// Skip may pass unread text: swipe left (skip all), Options "Skip Mode: All" for the button / Ctrl,
 	// or a test run's --skip-to.
-	public bool UnreadSkipOk() => SkipKind == 2 || (SkipKind == 0 && (int)Prefs.GetConfig("msg_cut_optin") == 1) || Wa2UiMgr.DevSkipTo > 0 || Wa2UiMgr.DevZeroPick > 0 || Wa2UiMgr.DevZeroScan;
+	public bool UnreadSkipOk() => SkipKind == 2 || (SkipKind == 0 && (int)Prefs.GetConfig("msg_cut_optin") == 1) || Wa2UiMgr.DevSkipTo > 0 || Wa2UiMgr.DevZeroPick > 0 || Wa2UiMgr.DevZeroScan || Wa2UiMgr.DevSkipText != null;
 	public bool CanSkip()
 	{
 		return (SkipMode || Skipping) && (HasReadMessage || UnreadSkipOk()) && !SkipDisable;

@@ -48,6 +48,7 @@ public static class Wa2Autoplay
 
 	// `--title-shot=FILE`: save the title screen once it has settled (4 s), then quit. For comparisons.
 	static readonly string TitleShot = Arg("--title-shot=");
+	static readonly bool ImportRun = Arg("--import-slot=") != null;
 	static double _titleTime;
 	static bool _opened;
 	public static void TitleTick(double delta)
@@ -94,8 +95,10 @@ public static class Wa2Autoplay
 				else Wa2EngineMain.Engine.UiMgr.OpenCGModeMenu();
 				return;
 			}
-			if (_titleTime < 7) return;
+			// `--title-wait=S`: capture S s after the title instead of 7 (PC sync tests: the note closes itself)
+			if (_titleTime < (double.TryParse(Arg("--title-wait="), out double tw) ? tw : 7)) return;
 			if (Args.Contains("--title-open=load")) GD.Print($"autoplay: Continue opened load page {Wa2EngineMain.Engine.UiMgr.LoadSaveMenu._pageNum + 1}");
+			GD.Print($"autoplay: top ui = {Wa2EngineMain.Engine.UiMgr.UiQueue.Peek()?.Name}");
 		}
 		Wa2EngineMain.Engine.GetViewport().GetTexture().GetImage().SavePng(TitleShot);
 		GD.Print("autoplay: title saved");
@@ -615,6 +618,14 @@ public static class Wa2Autoplay
 		}
 		if (e.State != Wa2EngineMain.GameState.GAME || e.Script == null) return;
 		var adv = e.AdvMain;
+		// Import replay (PC save conversion): run up to 50 script steps per frame between lines. A script
+		// loop that yields one frame per step (1007 after line 1058: a 3200-step camera pan, `run` each
+		// step) otherwise took 53 s of an 84 s import even in Skip (2026-10-18). Import runs only:
+		// normal play, Skip included, keeps one step per frame.
+		if (ImportRun)
+			for (int i = 0; i < 50 && adv.State == Wa2AdvMain.AdvState.END && !e.WaitTimer.IsActive()
+				&& !e.AnimatorMgr.WaitAnimation() && !e.VideoPlayer.IsPlaying() && e.CanSkip(); i++)
+				e.ClickAdv();
 		_idle += delta;
 		if (_idle > 180)
 		{
@@ -664,14 +675,16 @@ public static class Wa2Autoplay
 				// fast-forwarding: keep going while still in the start scene (or its English split parts,
 				// "2402" -> "2402_2", which keep the scene's message numbers) and short of the target.
 				string start = Arg("--start="), cur = e.Script.ScriptName;
-				bool shortOfTarget = want > 0 ? e.CurMessageIdx < want : Wa2UiMgr.DevZeroPick > 0;   // --zero-pick still counting
-				if ((e.CurMessageIdx != want || Wa2UiMgr.DevZeroPick > 0) && shortOfTarget
+				bool shortOfTarget = Wa2UiMgr.DevSkipText != null       // --skip-to-text not found yet
+					|| (want > 0 ? e.CurMessageIdx < want : Wa2UiMgr.DevZeroPick > 0);   // --zero-pick still counting
+				if ((e.CurMessageIdx != want || Wa2UiMgr.DevZeroPick > 0 || Wa2UiMgr.DevSkipText != null) && shortOfTarget
 					&& (cur == start || cur.StartsWith(start + "_")) && ++_importRetries <= 300)
 				{
 					_keys.Remove(k); _settled = 0;
 					e.SkipMode = true; e.ClickAdv(true);
 					return;
 				}
+				if (Wa2UiMgr.DevSkipText != null) { Finish(5, $"import: --skip-to-text not found (stopped at {e.Script.ScriptName} {e.CurMessageIdx})"); return; }
 				if (e.CurMessageIdx != want) { Finish(5, $"import: stopped at {e.Script.ScriptName} {e.CurMessageIdx}, wanted {want} (retries {_importRetries})"); return; }
 				// The PC save's flags are the state at that line (after the player's own choices): put them
 				// back just before saving, so a replayed choice can never leave a different flag behind.

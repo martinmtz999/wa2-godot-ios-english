@@ -205,7 +205,15 @@ public class Wa2Func
 		_engine.AdvMain.ParseMode = v4;
 		_engine.CurMessageIdx = idx;
 		Wa2Trace.Log("msg", _engine.Script.ScriptName, idx, v3, text);
-		if (Wa2UiMgr.DevSkipTo > 0)
+		if (Wa2UiMgr.DevSkipText != null)
+		{
+			string have = Wa2UiMgr.Letters(text), want = Wa2UiMgr.DevSkipText;
+			int n = Math.Min(Math.Min(have.Length, want.Length), 40);
+			bool hit = idx == Wa2UiMgr.DevSkipTextLine && n >= 8 && have[..n] == want[..n];
+			_engine.SkipMode = !hit;
+			if (hit) Wa2UiMgr.DevSkipText = null;
+		}
+		else if (Wa2UiMgr.DevSkipTo > 0)
 		{
 			_engine.SkipMode = idx < Wa2UiMgr.DevSkipTo;
 			if (!_engine.SkipMode)

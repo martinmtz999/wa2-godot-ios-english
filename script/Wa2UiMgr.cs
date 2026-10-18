@@ -155,6 +155,23 @@ public partial class Wa2UiMgr : Control
 	// `--zero-scan`: fast-forward but stop on every message numbered 0 (autoplay then saves a shot
 	// <scene>_0, <scene>_0_2, ...), to find which one a PC "line 0" save was made on.
 	public static bool DevZeroScan = OS.GetCmdlineUserArgs().Contains("--zero-scan");
+	// `--skip-to-text=WORDS` (PC save import): fast-forward to the first message numbered --skip-to-line
+	// (default 0) whose text, letters and digits only, lowercase, starts the same as WORDS. PC saves
+	// store their line's text; "line 0" saves (pages the English patch inserted) are found exactly.
+	public static string DevSkipText = OS.GetCmdlineUserArgs()
+		.FirstOrDefault(a => a.StartsWith("--skip-to-text="))?["--skip-to-text=".Length..];
+	public static int DevSkipTextLine = int.TryParse(OS.GetCmdlineUserArgs()
+		.FirstOrDefault(a => a.StartsWith("--skip-to-line="))?["--skip-to-line=".Length..], out int tl) ? tl : 0;
+	public static string Letters(string t)
+	{
+		var sb = new System.Text.StringBuilder();
+		for (int i = 0; i < t.Length; i++)
+		{
+			if (t[i] == '\\') { i++; continue; }   // text codes: \n line break, \k page continue, ...
+			if (char.IsAsciiLetterOrDigit(t[i])) sb.Append(char.ToLowerInvariant(t[i]));
+		}
+		return sb.ToString();
+	}
 	public void OpenTitleMenu()
 	{
 		if (_devStartScript != null)
@@ -171,7 +188,7 @@ public partial class Wa2UiMgr : Control
 				GD.Print("import: game flags set " + fl);
 			}
 			OpenGame();
-			_engine.SkipMode = DevSkipTo > 0 || DevZeroPick > 1 || DevZeroScan;
+			_engine.SkipMode = DevSkipTo > 0 || DevZeroPick > 1 || DevZeroScan || DevSkipText != null;
 			return;
 		}
 		_engine.State = Wa2EngineMain.GameState.TITLE;

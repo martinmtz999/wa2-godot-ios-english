@@ -159,6 +159,14 @@ public partial class LoadSaveMenu : BasePage
     }
     _newDataIdx = GetNewDataIdx();
     UpdatePage();
+    if (_mode == DataMode.Load) Wa2PcSync.LoadScreenOpened();   // new PC saves, then the note
+  }
+
+  // Re-read the slots (Wa2PcSync after new PC saves arrived).
+  public void Refresh()
+  {
+    _newDataIdx = GetNewDataIdx();
+    UpdatePage();
   }
 
   public void UpdatePage()
