@@ -239,10 +239,7 @@ public partial class Wa2GamepadTest : Node
 		var start = Wa2Gamepad.Focused;
 		await Tap(JoyButton.DpadDown);
 		Check("title: D-pad Down moves to another button", Wa2Gamepad.Focused != null && Wa2Gamepad.Focused != start, $"{start?.Name} -> {Wa2Gamepad.Focused?.Name}");
-		// walk the D-pad until New Game / Start is selected
-		for (int i = 0; i < 12 && Wa2Gamepad.Focused != tm.StartButton; i++)
-			await Tap(i % 2 == 0 ? JoyButton.DpadDown : JoyButton.DpadRight);
-		GD.Print("gamepad-test: title focus = " + Wa2Gamepad.Focused?.Name);
+		await Tap(JoyButton.DpadUp);   // and back to Start
 		Check("title: the D-pad reaches Start", Wa2Gamepad.Focused == tm.StartButton, Wa2Gamepad.Focused?.Name);
 		await Tap(JoyButton.A);
 		for (int i = 0; i < 60 && E.State != Wa2EngineMain.GameState.GAME; i++)
