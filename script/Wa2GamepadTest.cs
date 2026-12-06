@@ -104,6 +104,18 @@ public partial class Wa2GamepadTest : Node
 		Check("X turns Auto off", autoOn && await Until(() => !E.AutoMode));
 		await Until(() => E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 15);
 
+		// 3b. Select asks "Return to the title menu?"; the dialog is driven by the pad too (B = No).
+		await Tap(JoyButton.Back);
+		bool ask = await Until(() => Top == E.UiMgr.UIConfirm);
+		Check("Select opens the return-to-title question", ask, $"top={Top?.Name}");
+		if (ask)
+		{
+			Check("the question has a controller-selected button", await Until(() => Wa2Gamepad.Focused != null, 3));
+			await Tap(JoyButton.B);
+			Check("B answers No and returns to the story", await Until(() => AtStory, 4), $"top={Top?.Name}");
+			await Until(() => E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 15);
+		}
+
 		// 4. Start opens Options; D-pad moves a visible focus; B closes it.
 		await Tap(JoyButton.Start);
 		bool opts = await Until(() => Top == E.UiMgr.OptionsMenu);
