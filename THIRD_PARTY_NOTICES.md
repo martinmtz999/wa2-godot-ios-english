@@ -10,6 +10,12 @@ This repository is not licensed as a single work. Only files explicitly identifi
 
 These files are contributor-authored resource readers, runtime logic, shaders, Godot scenes, animation configuration, font mapping, and project integration files. They are intended to work with data supplied separately by a user. The Apache-2.0 grant covers only that original implementation and does not license referenced game data or other proprietary material.
 
+## Controller support (adapted code)
+
+- Source: https://github.com/arewhyand/white-album-2-mobile-port (`script/Wa2RemoteNavigation.cs`, `script/Wa2ControllerSettings.cs`)
+- License: Apache License 2.0 (`LICENSES/Apache-2.0.txt`)
+- Used in: `script/Wa2Gamepad.cs` (default button layout, trigger press/release thresholds, stick threshold, held-direction repeat timing, controller-family name detection). Modified by wa2-godot-ios-english, 2026-12; the file header names the source. The test driver `script/Wa2GamepadTest.cs` is original.
+
 ## Texture Fonts editor addon
 
 - Location: `addons/texture_fonts`

@@ -89,22 +89,25 @@ public partial class Wa2GamepadTest : Node
 
 		// 2. Y opens the backlog; B closes it.
 		await Tap(JoyButton.Y);
-		Check("Y opens the backlog", await Until(() => Top is BackLogMenu or NovelBackLogMenu), $"top={Top?.Name}");
+		bool blog = await Until(() => Top is BackLogMenu or NovelBackLogMenu);
+		Check("Y opens the backlog", blog, $"top={Top?.Name}");
 		await Sleep(0.6);
 		await Tap(JoyButton.DpadDown);   // scrolling must not crash or leave
 		await Tap(JoyButton.B);
-		Check("B closes the backlog", await Until(() => AtStory, 4), $"top={Top?.Name}");
+		Check("B closes the backlog", blog && await Until(() => AtStory, 4), $"top={Top?.Name}");
 
 		// 3. X toggles Auto.
 		await Tap(JoyButton.X);
-		Check("X turns Auto on", await Until(() => E.AutoMode));
+		bool autoOn = await Until(() => E.AutoMode);
+		Check("X turns Auto on", autoOn);
 		await Tap(JoyButton.X);
-		Check("X turns Auto off", await Until(() => !E.AutoMode));
+		Check("X turns Auto off", autoOn && await Until(() => !E.AutoMode));
 		await Until(() => E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 15);
 
 		// 4. Start opens Options; D-pad moves a visible focus; B closes it.
 		await Tap(JoyButton.Start);
-		Check("Start opens Options", await Until(() => Top == E.UiMgr.OptionsMenu), $"top={Top?.Name}");
+		bool opts = await Until(() => Top == E.UiMgr.OptionsMenu);
+		Check("Start opens Options", opts, $"top={Top?.Name}");
 		bool focus = await Until(() => Wa2Gamepad.Focused != null, 4);
 		Check("Options: a button has controller focus", focus);
 		var first = Wa2Gamepad.Focused;
@@ -116,7 +119,7 @@ public partial class Wa2GamepadTest : Node
 		}
 		Check("Options: D-pad moves focus", moved != "", moved);
 		await Tap(JoyButton.B);
-		Check("B closes Options", await Until(() => AtStory, 4), $"top={Top?.Name}");
+		Check("B closes Options", opts && await Until(() => AtStory, 4), $"top={Top?.Name}");
 		await Until(() => E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 15);
 
 		// 5. Left stick down also moves a choice/menu focus (stick threshold + release).
@@ -124,16 +127,19 @@ public partial class Wa2GamepadTest : Node
 
 		// 6. B hides the text box, A brings it back.
 		await Tap(JoyButton.B);
-		Check("B hides the text box", await Until(() => !E.AdvMain.Visible));
+		bool hid = await Until(() => !E.AdvMain.Visible);
+		Check("B hides the text box", hid);
 		await Tap(JoyButton.A);
-		Check("A shows the text box again", await Until(() => E.AdvMain.Visible));
+		Check("A shows the text box again", hid && await Until(() => E.AdvMain.Visible));
 		await Until(() => E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 5);
 
 		// 7. Right trigger held = Skip, release stops it.
 		Axis(JoyAxis.TriggerRight, 1f);
-		Check("Hold R2 skips", await Until(() => E.SkipMode));
+		bool skipOn = await Until(() => E.SkipMode);
+		Check("Hold R2 skips", skipOn);
+		await Sleep(0.5);   // a hold (>0.35 s) stops on release; a quick tap would leave Skip on
 		Axis(JoyAxis.TriggerRight, 0f);
-		Check("Releasing R2 stops Skip", await Until(() => !E.SkipMode));
+		Check("Releasing R2 stops Skip", skipOn && await Until(() => !E.SkipMode));
 
 		// 8. Choices: skip on to the first choice (test-driver shortcut), then pick the 2nd with D-pad + A.
 		int picked = -1;
