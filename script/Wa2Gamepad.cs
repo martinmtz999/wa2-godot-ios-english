@@ -373,7 +373,7 @@ public partial class Wa2Gamepad : Node
 		if (b == null || !GodotObject.IsInstanceValid(b)) { if (ringOk) _ring.Detach(); _focus = null; return; }
 		_focus = b;
 		if (!ringOk) _ring = new FocusRing();
-		_ring.AttachTo(b);
+		_ring.AttachTo(b, E.UiMgr.TitleMenu != null && E.UiMgr.TitleMenu.IsAncestorOf(b));
 	}
 	/// <summary>True while the selection frame is drawn on the selected button (for tests).</summary>
 	public static bool RingOnFocus => Instance != null && GodotObject.IsInstanceValid(Instance._ring) &&
@@ -384,9 +384,11 @@ public partial class Wa2Gamepad : Node
 	private partial class FocusRing : Control
 	{
 		private double _t;
+		private bool _slim;   // title menu: its buttons overlap, so the frame is kept to the label row
 		public FocusRing() { MouseFilter = MouseFilterEnum.Ignore; ZIndex = 50; }
-		public void AttachTo(Control c)
+		public void AttachTo(Control c, bool slim = false)
 		{
+			_slim = slim;
 			if (GetParent() == c) return;
 			Detach();
 			c.AddChild(this);
@@ -398,6 +400,7 @@ public partial class Wa2Gamepad : Node
 		{
 			float pulse = .75f + .25f * Mathf.Sin((float)_t * 6f);
 			var r = new Rect2(Vector2.Zero, Size).Grow(3);
+			if (_slim && Size.Y > 28) r = new Rect2(0, (Size.Y - 28) / 2f, Size.X, 28).Grow(3);
 			DrawRect(r.Grow(2), new Color(.02f, .10f, .15f, .9f), false, 6);
 			DrawRect(r, new Color(.2f, .85f, 1f, pulse), false, 3);
 		}
