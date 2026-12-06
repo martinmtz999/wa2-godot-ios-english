@@ -62,7 +62,7 @@ public static class Wa2FolderAccess
 			IntPtr pickerCls = objc_getClass("UIDocumentPickerViewController");
 			if (utType != IntPtr.Zero)      // iOS 14+: open content type "public.folder"
 			{
-				IntPtr folder = Msg(utType, S("typeWithIdentifier:"), "public.folder");
+				IntPtr folder = Msg(utType, S("typeWithIdentifier:"), Str("public.folder"));
 				IntPtr types = Msg(objc_getClass("NSArray"), S("arrayWithObject:"), folder);
 				picker = Msg(Msg(pickerCls, S("alloc")), S("initForOpeningContentTypes:"), types);
 			}

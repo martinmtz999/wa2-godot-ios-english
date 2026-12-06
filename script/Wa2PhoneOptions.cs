@@ -88,6 +88,7 @@ public static class Wa2PhoneOptions
 		}
 		_details = new Wa2Label { Position = new Vector2(150, 441), FontSize = 18, Color = new Color(0.72f, 0.8f, 0.84f), MaxChars = 46, MaxLines = 1 };
 		page.AddChild(_details);
+		Wa2FolderAccess.OnPicked = () => ShowDetails("Sync folder: " + Wa2FolderAccess.PickedName);
 		AddTab(m);
 		Refresh();
 	}

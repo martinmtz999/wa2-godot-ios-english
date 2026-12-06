@@ -151,11 +151,17 @@ public partial class Wa2PcSync : Node
 		private readonly string _fixed;            // null = the folder picked on the phone (bookmark)
 		private string _root;
 		public FolderTransport(Wa2PcSync s, string fixedPath) { _s = s; _fixed = fixedPath; }
-		public bool Ready => _root != null;
+		public bool Ready => true;                 // no connection to find: the 5-min progress push needs no Connect
+		private bool Open()
+		{
+			_root ??= _fixed ?? Wa2FolderAccess.Begin();
+			if (_root != null && DirAccess.DirExistsAbsolute(_root)) return true;
+			_root = null;
+			return false;
+		}
 		public async Task<(Godot.Collections.Dictionary, string)> Connect()
 		{
-			_root = _fixed ?? Wa2FolderAccess.Begin();
-			if (_root == null || !DirAccess.DirExistsAbsolute(_root)) { _root = null; return (null, "sync folder not available (iCloud Drive off, or pick the folder again)"); }
+			if (!Open()) return (null, "sync folder not available (iCloud Drive off, or pick the folder again)");
 			byte[] body = await ReadFile(_root.PathJoin("state.json"));
 			if (body == null) return (null, "sync folder has no state.json yet (the PC has not written it)");
 			var st = State(body);
@@ -163,6 +169,7 @@ public partial class Wa2PcSync : Node
 		}
 		public async Task<(bool, string, byte[])> Exchange(byte[] phoneSparse)
 		{
+			if (!Open()) return (false, "sync folder not available", Array.Empty<byte>());
 			string mine = _root.PathJoin("progress-phone.bin");
 			byte[] had = FileAccess.FileExists(mine) ? FileAccess.GetFileAsBytes(mine) : null;
 			// rewrite only when it differs (every rewrite is an iCloud upload)
