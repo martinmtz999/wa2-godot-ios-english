@@ -227,19 +227,33 @@ public partial class Wa2GamepadTest : Node
 		bool title = false;
 		for (int i = 0; i < 120 && !title; i++)   // movies / logos: A skips them
 		{
-			title = E != null && E.State == Wa2EngineMain.GameState.TITLE && Top == E.UiMgr.TitleMenu;
-			if (!title) { if (E != null && i % 4 == 3) await Tap(JoyButton.A); else await Sleep(0.5); }
+			bool onTitle = E != null && E.State == Wa2EngineMain.GameState.TITLE;
+			title = onTitle && Top == E.UiMgr.TitleMenu;
+			if (title) break;
+			if (onTitle && Top == E.UiMgr.UIConfirm) { await Sleep(0.5); await Tap(JoyButton.B); }   // "Resume?": No
+			else if (onTitle) await Sleep(0.5);                         // title fading in
+			else if (E != null && i % 4 == 3) await Tap(JoyButton.A);   // logo / movie: A skips it
+			else await Sleep(0.5);
 		}
 		Check("reached the title screen", title, $"state={E?.State} top={Top?.Name}");
 		if (!title) return;
+		// A phone with an auto-save offers "Resume where you left off?" over the title: answer No with B,
+		// so the walk gives the same result with a clean or a used user folder.
 		await Sleep(1.5);
+		if (await Until(() => Top == E.UiMgr.UIConfirm, 3))
+		{
+			await Sleep(0.5);
+			await Tap(JoyButton.B);
+			Check("title: B answers No to the resume question", await Until(() => Top == E.UiMgr.TitleMenu, 4), $"top={Top?.Name}");
+		}
 		await Tap(JoyButton.DpadDown);
 		Check("title: a menu button has controller focus", await Until(() => Wa2Gamepad.Focused != null, 5), Wa2Gamepad.Focused?.Name);
 		var tm = E.UiMgr.TitleMenu;
 		var start = Wa2Gamepad.Focused;
 		await Tap(JoyButton.DpadDown);
 		Check("title: D-pad Down moves to another button", Wa2Gamepad.Focused != null && Wa2Gamepad.Focused != start, $"{start?.Name} -> {Wa2Gamepad.Focused?.Name}");
-		await Tap(JoyButton.DpadUp);   // and back to Start
+		for (int i = 0; i < 6 && Wa2Gamepad.Focused != tm.StartButton; i++)   // up to Start (which button was first depends on the saves)
+			await Tap(JoyButton.DpadUp);
 		Check("title: the D-pad reaches Start", Wa2Gamepad.Focused == tm.StartButton, Wa2Gamepad.Focused?.Name);
 		await Tap(JoyButton.A);
 		for (int i = 0; i < 60 && E.State != Wa2EngineMain.GameState.GAME; i++)
@@ -247,6 +261,8 @@ public partial class Wa2GamepadTest : Node
 			if (Wa2Gamepad.Focused != null && i % 4 == 3) GD.Print("gamepad-test: pressing A on " + Wa2Gamepad.Focused.Name + " top=" + Top?.Name);
 			if (i % 4 == 3) await Tap(JoyButton.A); else await Sleep(0.5);
 		}
-		Check("title: A on Start begins the game", E.State == Wa2EngineMain.GameState.GAME, $"state={E.State} top={Top?.Name}");
+		await Sleep(1);
+		Check("title: A on Start begins the game (story or first-run guide on top)",
+			E.State == Wa2EngineMain.GameState.GAME && (Top == E.UiMgr.AdvMain || Top is Wa2Phone), $"state={E.State} top={Top?.Name}");
 	}
 }
