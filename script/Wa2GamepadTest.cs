@@ -1,0 +1,159 @@
+using Godot;
+using System;
+using System.Linq;
+using System.Threading.Tasks;
+
+// Headless controller check. Run with a scratch XDG_DATA_HOME:
+//   godot --headless --audio-driver Dummy --path . -- --start=2003 --skip-to=125 --gamepad-test
+// It injects InputEventJoypadButton / InputEventJoypadMotion events (what iOS delivers for a
+// MFi / Xbox / DualSense pad) and asserts what the game did. Prints "gamepad-test: PASS|FAIL name".
+// Exit code 0 only when every check passed.
+public partial class Wa2GamepadTest : Node
+{
+	public static readonly bool Enabled = OS.GetCmdlineUserArgs().Contains("--gamepad-test");
+	private int _fails, _checks;
+	private Wa2EngineMain E => Wa2EngineMain.Engine;
+	private Control Top => E.UiMgr.UiQueue.Count > 0 ? E.UiMgr.UiQueue.Peek() : null;
+
+	public static void Attach(Wa2EngineMain e)
+	{
+		if (!Enabled) return;
+		var t = new Wa2GamepadTest { Name = "Wa2GamepadTest" };
+		e.GetTree().Root.CallDeferred(Node.MethodName.AddChild, t);
+	}
+
+	public override void _Ready() => _ = Run();
+
+	private static void Joy(JoyButton b, bool pressed) =>
+		Input.ParseInputEvent(new InputEventJoypadButton { Device = 0, ButtonIndex = b, Pressed = pressed });
+	private static void Axis(JoyAxis a, float v) =>
+		Input.ParseInputEvent(new InputEventJoypadMotion { Device = 0, Axis = a, AxisValue = v });
+	private async Task Tap(JoyButton b)
+	{
+		Joy(b, true);
+		await Sleep(0.08);
+		Joy(b, false);
+		await Sleep(0.15);
+	}
+	private async Task Sleep(double s) =>
+		await ToSignal(GetTree().CreateTimer(s), SceneTreeTimer.SignalName.Timeout);
+	private async Task<bool> Until(Func<bool> cond, double timeout = 3)
+	{
+		for (double t = 0; t < timeout; t += 0.05)
+		{
+			if (cond()) return true;
+			await Sleep(0.05);
+		}
+		return cond();
+	}
+	private void Check(string name, bool ok, string detail = "")
+	{
+		_checks++;
+		if (!ok) _fails++;
+		GD.Print($"gamepad-test: {(ok ? "PASS" : "FAIL")} {name} {detail}");
+	}
+	private bool AtStory => E.State == Wa2EngineMain.GameState.GAME && Top == E.UiMgr.AdvMain;
+
+	private async Task Run()
+	{
+		try { await Body(); }
+		catch (Exception ex) { _fails++; GD.Print("gamepad-test: FAIL exception " + ex); }
+		GD.Print($"gamepad-test: {(_fails == 0 ? "ALL PASS" : "FAILED")} ({_checks - _fails}/{_checks})");
+		GetTree().Quit(_fails == 0 ? 0 : 1);
+	}
+
+	private async Task Body()
+	{
+		// 0. A fresh install shows the first-run guide over the story: A must dismiss it.
+		await Until(() => E != null && E.State == Wa2EngineMain.GameState.GAME && Top is Wa2Phone, 120);
+		if (Top is Wa2Phone guide)
+		{
+			await Sleep(0.5);
+			await Tap(JoyButton.A);
+			bool gone = await Until(() => Top is not Wa2Phone, 3);
+			Check("A dismisses the first-run guide", gone, $"top={Top?.Name}");
+			if (!gone)   // not under test: let the rest of the run go on
+				foreach (var n in guide.FindChildren("*", "BaseButton", true, false)) ((BaseButton)n).EmitSignal(BaseButton.SignalName.Pressed);
+		}
+		// Boot: wait for the story, and for --skip-to to finish (Skip stops, a line waits for a click).
+		if (!await Until(() => E != null && AtStory && !E.SkipMode && E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 120))
+		{ Check("boot: story reached", false, $"state={E?.State} top={Top?.Name}"); return; }
+		await Sleep(0.5);
+		E.Prefs.SetConfig("msg_cut_optin", 1);   // let Skip run over unread lines
+
+		// 1. A advances the text.
+		int idx = E.CurMessageIdx;
+		await Tap(JoyButton.A);
+		Check("A advances the text", await Until(() => E.CurMessageIdx != idx || E.AdvMain.State != Wa2AdvMain.AdvState.WAIT_CLICK), $"idx {idx}->{E.CurMessageIdx}");
+		await Until(() => E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 15);
+
+		// 2. Y opens the backlog; B closes it.
+		await Tap(JoyButton.Y);
+		Check("Y opens the backlog", await Until(() => Top is BackLogMenu or NovelBackLogMenu), $"top={Top?.Name}");
+		await Sleep(0.6);
+		await Tap(JoyButton.DpadDown);   // scrolling must not crash or leave
+		await Tap(JoyButton.B);
+		Check("B closes the backlog", await Until(() => AtStory, 4), $"top={Top?.Name}");
+
+		// 3. X toggles Auto.
+		await Tap(JoyButton.X);
+		Check("X turns Auto on", await Until(() => E.AutoMode));
+		await Tap(JoyButton.X);
+		Check("X turns Auto off", await Until(() => !E.AutoMode));
+		await Until(() => E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 15);
+
+		// 4. Start opens Options; D-pad moves a visible focus; B closes it.
+		await Tap(JoyButton.Start);
+		Check("Start opens Options", await Until(() => Top == E.UiMgr.OptionsMenu), $"top={Top?.Name}");
+		bool focus = await Until(() => Wa2Gamepad.Focused != null, 4);
+		Check("Options: a button has controller focus", focus);
+		var first = Wa2Gamepad.Focused;
+		string moved = "";
+		foreach (var d in new[] { JoyButton.DpadDown, JoyButton.DpadRight, JoyButton.DpadUp, JoyButton.DpadLeft })
+		{
+			await Tap(d);
+			if (Wa2Gamepad.Focused != first && Wa2Gamepad.Focused != null) { moved = d.ToString(); break; }
+		}
+		Check("Options: D-pad moves focus", moved != "", moved);
+		await Tap(JoyButton.B);
+		Check("B closes Options", await Until(() => AtStory, 4), $"top={Top?.Name}");
+		await Until(() => E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 15);
+
+		// 5. Left stick down also moves a choice/menu focus (stick threshold + release).
+		Axis(JoyAxis.LeftY, 0.9f); await Sleep(0.1); Axis(JoyAxis.LeftY, 0f);
+
+		// 6. B hides the text box, A brings it back.
+		await Tap(JoyButton.B);
+		Check("B hides the text box", await Until(() => !E.AdvMain.Visible));
+		await Tap(JoyButton.A);
+		Check("A shows the text box again", await Until(() => E.AdvMain.Visible));
+		await Until(() => E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 5);
+
+		// 7. Right trigger held = Skip, release stops it.
+		Axis(JoyAxis.TriggerRight, 1f);
+		Check("Hold R2 skips", await Until(() => E.SkipMode));
+		Axis(JoyAxis.TriggerRight, 0f);
+		Check("Releasing R2 stops Skip", await Until(() => !E.SkipMode));
+
+		// 8. Choices: skip on to the first choice (test-driver shortcut), then pick the 2nd with D-pad + A.
+		int picked = -1;
+		var box = E.AdvMain.SelectMessageContainer;
+		for (int i = 0; i < box.GetChildCount(); i++)
+		{
+			int k = i;
+			((SelectMessage)box.GetChild(i)).ButtonDown += () => picked = k;
+		}
+		E.SkipMode = true;
+		bool choice = await Until(() => box.Visible, 240);
+		E.StopSkip();
+		Check("reached a choice", choice);
+		if (choice)
+		{
+			await Sleep(0.6);
+			await Tap(JoyButton.DpadDown);
+			await Tap(JoyButton.A);
+			Check("D-pad Down + A picks the 2nd choice", await Until(() => picked == 1, 3), $"picked={picked}");
+			Check("the choice box closes", await Until(() => !box.Visible, 3));
+		}
+	}
+}

@@ -517,6 +517,8 @@ public partial class Wa2EngineMain : Control
 		Wa2Phone.LoadSettings();
 		Wa2Wide.Attach(this);
 		Wa2TouchAssist.Attach(this);
+		Wa2Gamepad.Attach(this);
+		Wa2GamepadTest.Attach(this);
 		GameSav = new(this);
 		if (OS.GetName() == "Android")
 		{
