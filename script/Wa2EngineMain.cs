@@ -519,6 +519,7 @@ public partial class Wa2EngineMain : Control
 		Wa2TouchAssist.Attach(this);
 		Wa2Gamepad.Attach(this);
 		Wa2GamepadTest.Attach(this);
+		Wa2StatsTest.Attach(this);   // headless VNDB check (--vndb-test=...)
 		GameSav = new(this);
 		if (OS.GetName() == "Android")
 		{
