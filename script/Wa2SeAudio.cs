@@ -22,6 +22,7 @@ public partial class Wa2SeAudio : Wa2Audio
       SetVolume(0, 0);
       Stream = Wa2Resource.GetSeStream(id);
     }
+    ApplyLoopFlag(loop);
     SetVolume(volume, time);
     Play();
   }
@@ -33,6 +34,17 @@ public partial class Wa2SeAudio : Wa2Audio
     Id = id;
     SetVolume(0, 0);
     Stream = Wa2Resource.GetSeStream(id);
+    ApplyLoopFlag(loop);
+  }
+  // Some SE WAVs carry their own loop points ("smpl" chunk), and Godot's loader turns them on.
+  // The script's loop flag must win: a one-shot play of such a file (e.g. se_8474 snow footsteps,
+  // scene 2501) otherwise repeats forever, never fires Finished, and outlives the scene.
+  private void ApplyLoopFlag(bool loop)
+  {
+    if (!loop && Stream is AudioStreamWav wav && wav.LoopMode != AudioStreamWav.LoopModeEnum.Disabled)
+    {
+      wav.LoopMode = AudioStreamWav.LoopModeEnum.Disabled;
+    }
   }
   public override void _Ready()
   {
