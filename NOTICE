@@ -26,6 +26,14 @@ under the same Apache License, Version 2.0. Redistributors must comply with
 Apache-2.0 Section 4(b) and 4(d): mark modified files, retain this NOTICE, and
 provide the license text in LICENSES/Apache-2.0.txt.
 
+Controller support
+------------------
+script/Wa2Gamepad.cs adapts code from arewhyand/white-album-2-mobile-port
+(https://github.com/arewhyand/white-album-2-mobile-port), Apache License 2.0,
+whose NOTICE reads: "WA2 Godot Porting Code. Copyright 2026 WA2 Godot port
+contributors. Based on the Apple port by galhack and the Godot port by
+dorakyuraduang." The file is marked as modified; see THIRD_PARTY_NOTICES.md.
+
 This is an unofficial project. It is not affiliated with, authorized by, or
 endorsed by AQUAPLUS. WHITE ALBUM2 and related names, characters, software,
 content, and trademarks belong to their respective rightsholders. This

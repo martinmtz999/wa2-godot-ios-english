@@ -10,7 +10,8 @@ using System.Threading.Tasks;
 // Exit code 0 only when every check passed.
 public partial class Wa2GamepadTest : Node
 {
-	public static readonly bool Enabled = OS.GetCmdlineUserArgs().Contains("--gamepad-test");
+	public static readonly bool Enabled = OS.GetCmdlineUserArgs().Any(a => a.StartsWith("--gamepad-test"));
+	private static readonly bool TitleMode = OS.GetCmdlineUserArgs().Contains("--gamepad-test=title");
 	private int _fails, _checks;
 	private Wa2EngineMain E => Wa2EngineMain.Engine;
 	private Control Top => E.UiMgr.UiQueue.Count > 0 ? E.UiMgr.UiQueue.Peek() : null;
@@ -56,7 +57,7 @@ public partial class Wa2GamepadTest : Node
 
 	private async Task Run()
 	{
-		try { await Body(); }
+		try { if (TitleMode) await TitleBody(); else await Body(); }
 		catch (Exception ex) { _fails++; GD.Print("gamepad-test: FAIL exception " + ex); }
 		GD.Print($"gamepad-test: {(_fails == 0 ? "ALL PASS" : "FAILED")} ({_checks - _fails}/{_checks})");
 		GetTree().Quit(_fails == 0 ? 0 : 1);
@@ -122,6 +123,7 @@ public partial class Wa2GamepadTest : Node
 		Check("Start opens Options", opts, $"top={Top?.Name}");
 		bool focus = await Until(() => Wa2Gamepad.Focused != null, 4);
 		Check("Options: a button has controller focus", focus);
+		Check("Options: the selection frame is drawn on it", Wa2Gamepad.RingOnFocus);
 		var first = Wa2Gamepad.Focused;
 		string moved = "";
 		foreach (var d in new[] { JoyButton.DpadDown, JoyButton.DpadRight, JoyButton.DpadUp, JoyButton.DpadLeft })
@@ -173,5 +175,81 @@ public partial class Wa2GamepadTest : Node
 			Check("D-pad Down + A picks the 2nd choice", await Until(() => picked == 1, 3), $"picked={picked}");
 			Check("the choice box closes", await Until(() => !box.Visible, 3));
 		}
+
+		// 9. Save screen: LT opens it, selection starts on a slot, A saves (empty slot: no question).
+		await Until(() => AtStory && !E.AdvMain.SelectMessageContainer.Visible && E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 40);
+		await Sleep(0.5);
+		string slot0 = E.SavPath + "sav00.sav";
+		await Tap(JoyButton.A);   // (make sure we stand on a line; Save needs a stable point)
+		await Until(() => AtStory && E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 30);
+		Axis(JoyAxis.TriggerLeft, 1f); await Sleep(0.1); Axis(JoyAxis.TriggerLeft, 0f);
+		bool saveScreen = await Until(() => Top is LoadSaveMenu, 3);
+		Check("L2 opens the Save screen", saveScreen, $"top={Top?.Name}");
+		if (saveScreen)
+		{
+			var lsm = (LoadSaveMenu)Top;
+			await Until(() => Wa2Gamepad.Focused != null && lsm.DataSlots.IsAncestorOf(Wa2Gamepad.Focused), 4);
+			Check("Save screen: selection starts on a save slot", Wa2Gamepad.Focused != null && lsm.DataSlots.IsAncestorOf(Wa2Gamepad.Focused), Wa2Gamepad.Focused?.Name);
+			await Tap(JoyButton.A);
+			Check("A on a slot writes the save file", await Until(() => FileAccess.FileExists(slot0), 6), slot0);
+			// The headless renderer has no screenshot for the save thumbnail (Wa2GameSav.SaveData then throws and the
+			// "File Saved" notice stays up): that is the dummy driver, not the pad. B closes the notice, B the screen.
+			Check("the 'File Saved' notice is up", await Until(() => Top == E.UiMgr.UIConfirm, 4), $"top={Top?.Name}");
+			await Tap(JoyButton.B);
+			Check("B closes the notice", await Until(() => Top is LoadSaveMenu, 3), $"top={Top?.Name}");
+			await Tap(JoyButton.B);
+			Check("B closes the Save screen", await Until(() => AtStory, 5), $"top={Top?.Name}");
+		}
+
+		// 10. Load screen: R1 opens it, selection starts on a slot, L1/R1 turn the page, B closes.
+		await Until(() => AtStory && E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 20);
+		await Tap(JoyButton.RightShoulder);
+		bool loadScreen = await Until(() => Top is LoadSaveMenu, 3);
+		Check("R1 opens the Load screen", loadScreen, $"top={Top?.Name}");
+		if (loadScreen)
+		{
+			var lsm = (LoadSaveMenu)Top;
+			Check("Load screen: selection starts on a save slot", await Until(() => Wa2Gamepad.Focused != null && lsm.DataSlots.IsAncestorOf(Wa2Gamepad.Focused), 4), Wa2Gamepad.Focused?.Name);
+			int page = lsm._pageNum;
+			await Sleep(0.5);
+			await Tap(JoyButton.RightShoulder);
+			Check("R1 turns to the next save page", await Until(() => lsm._pageNum == page + 1, 3), $"page {page}->{lsm._pageNum}");
+			await Tap(JoyButton.LeftShoulder);
+			Check("L1 turns back", await Until(() => lsm._pageNum == page, 3), $"page={lsm._pageNum}");
+			await Tap(JoyButton.B);
+			Check("B closes the Load screen", await Until(() => AtStory, 5), $"top={Top?.Name}");
+		}
+	}
+
+	// Without --start: the title screen, driven by the pad up to a new game.
+	private async Task TitleBody()
+	{
+		bool title = false;
+		for (int i = 0; i < 120 && !title; i++)   // movies / logos: A skips them
+		{
+			title = E != null && E.State == Wa2EngineMain.GameState.TITLE && Top == E.UiMgr.TitleMenu;
+			if (!title) { if (E != null && i % 4 == 3) await Tap(JoyButton.A); else await Sleep(0.5); }
+		}
+		Check("reached the title screen", title, $"state={E?.State} top={Top?.Name}");
+		if (!title) return;
+		await Sleep(1.5);
+		await Tap(JoyButton.DpadDown);
+		Check("title: a menu button has controller focus", await Until(() => Wa2Gamepad.Focused != null, 5), Wa2Gamepad.Focused?.Name);
+		var tm = E.UiMgr.TitleMenu;
+		var start = Wa2Gamepad.Focused;
+		await Tap(JoyButton.DpadDown);
+		Check("title: D-pad Down moves to another button", Wa2Gamepad.Focused != null && Wa2Gamepad.Focused != start, $"{start?.Name} -> {Wa2Gamepad.Focused?.Name}");
+		// walk the D-pad until New Game / Start is selected
+		for (int i = 0; i < 12 && Wa2Gamepad.Focused != tm.StartButton; i++)
+			await Tap(i % 2 == 0 ? JoyButton.DpadDown : JoyButton.DpadRight);
+		GD.Print("gamepad-test: title focus = " + Wa2Gamepad.Focused?.Name);
+		Check("title: the D-pad reaches Start", Wa2Gamepad.Focused == tm.StartButton, Wa2Gamepad.Focused?.Name);
+		await Tap(JoyButton.A);
+		for (int i = 0; i < 60 && E.State != Wa2EngineMain.GameState.GAME; i++)
+		{
+			if (Wa2Gamepad.Focused != null && i % 4 == 3) GD.Print("gamepad-test: pressing A on " + Wa2Gamepad.Focused.Name + " top=" + Top?.Name);
+			if (i % 4 == 3) await Tap(JoyButton.A); else await Sleep(0.5);
+		}
+		Check("title: A on Start begins the game", E.State == Wa2EngineMain.GameState.GAME, $"state={E.State} top={Top?.Name}");
 	}
 }

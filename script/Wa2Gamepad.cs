@@ -9,6 +9,8 @@
 // button prompts and remapping page depend on their phone UI and are not used here; this file is a
 // smaller implementation on this project's own engine classes (UiMgr.UiQueue, Wa2AdvMain, Wa2TouchAssist).
 // Source: https://github.com/arewhyand/white-album-2-mobile-port  (license text: LICENSES/Apache-2.0.txt)
+// Upstream NOTICE: "WA2 Godot Porting Code. Copyright 2026 WA2 Godot port contributors. Based on the Apple port by
+// galhack and the Godot port by dorakyuraduang." (carried in our NOTICE file too)
 // Modified by wa2-godot-ios-english, 2026-12.
 using Godot;
 using System;
@@ -18,14 +20,15 @@ using System.Linq;
 public partial class Wa2Gamepad : Node
 {
 	// What each shortcut does, and which pad button triggers it (change the table to remap).
-	public enum Act { Confirm, Back, Backlog, Auto, Options, Title, Skip, QuickSave, QuickLoad, Up, Down, Left, Right }
-	public enum Pad { A, B, X, Y, Start, Select, LB, RB, LT, RT, Up, Down, Left, Right }
+	public enum Act { Confirm, Back, Backlog, Auto, Options, Title, Skip, QuickSave, QuickLoad, SaveMenu, LoadMenu, Up, Down, Left, Right }
+	public enum Pad { A, B, X, Y, Start, Select, LB, RB, LT, RT, L3, Up, Down, Left, Right }
 
 	public static readonly Dictionary<Act, Pad> Bindings = new()
 	{
 		[Act.Confirm] = Pad.A, [Act.Back] = Pad.B, [Act.Backlog] = Pad.Y, [Act.Auto] = Pad.X,
 		[Act.Options] = Pad.Start, [Act.Title] = Pad.Select, [Act.Skip] = Pad.RT,
-		[Act.QuickSave] = Pad.LB, [Act.QuickLoad] = Pad.RB,
+		[Act.SaveMenu] = Pad.LT, [Act.LoadMenu] = Pad.RB,
+		[Act.QuickSave] = Pad.LB, [Act.QuickLoad] = Pad.L3,
 		[Act.Up] = Pad.Up, [Act.Down] = Pad.Down, [Act.Left] = Pad.Left, [Act.Right] = Pad.Right,
 	};
 
@@ -111,7 +114,7 @@ public partial class Wa2Gamepad : Node
 	{
 		JoyButton.A => Pad.A, JoyButton.B => Pad.B, JoyButton.X => Pad.X, JoyButton.Y => Pad.Y,
 		JoyButton.Start => Pad.Start, JoyButton.Back => Pad.Select,
-		JoyButton.LeftShoulder => Pad.LB, JoyButton.RightShoulder => Pad.RB,
+		JoyButton.LeftShoulder => Pad.LB, JoyButton.RightShoulder => Pad.RB, JoyButton.LeftStick => Pad.L3,
 		JoyButton.DpadUp => Pad.Up, JoyButton.DpadDown => Pad.Down, JoyButton.DpadLeft => Pad.Left, JoyButton.DpadRight => Pad.Right,
 		_ => null,
 	};
@@ -210,6 +213,8 @@ public partial class Wa2Gamepad : Node
 			case Act.Skip: if (StoryUsable()) adv.OnSkipPress(); break;     // hold = skip, release = stop
 			case Act.QuickSave: if (StoryUsable()) Wa2Quick.QuickSave(E); break;
 			case Act.QuickLoad: if (StoryUsable()) Wa2Quick.QuickLoad(E); break;
+			case Act.SaveMenu: if (StoryUsable()) adv.OnSaveButtonDown(); break;    // the Save screen (pick a slot)
+			case Act.LoadMenu: if (StoryUsable()) adv.OnLoadButtonDown(); break;    // the Load screen
 		}
 	}
 
@@ -223,9 +228,16 @@ public partial class Wa2Gamepad : Node
 			void By(double d) => bar.Value = Mathf.Clamp(bar.Value + d, bar.MinValue, bar.MaxValue);
 			if (act == Act.Up) By(-1);
 			else if (act == Act.Down) By(1);
-			else if (act is Act.QuickSave or Act.Left) By(-jump);
-			else if (act is Act.QuickLoad or Act.Right) By(jump);
+			else if (act is Act.QuickSave or Act.Left) By(-jump);          // L1 / left: a page up
+			else if (act is Act.LoadMenu or Act.Right) By(jump);           // R1 / right: a page down
 			else if (act is Act.Back or Act.Backlog && !opening) E.Back();
+			return;
+		}
+		// Save / Load screen: L1 / R1 turn the page (the tabs 1-10).
+		if (top is LoadSaveMenu lsm && act is Act.QuickSave or Act.LoadMenu && !opening)
+		{
+			int p = Mathf.Clamp(lsm._pageNum + (act == Act.QuickSave ? -1 : 1), 0, lsm.Tabs.GetChildCount() - 1);
+			if (p != lsm._pageNum && lsm.Tabs.GetChild(p) is BaseButton tab) { Activate(tab); _focus = null; }
 			return;
 		}
 		switch (act)
@@ -242,6 +254,12 @@ public partial class Wa2Gamepad : Node
 			case Act.Back:
 				if (opening) break;
 				if (top is UIConfirm c) { if (c.ConfirmMessage.Visible) c.OnCancelBtnDown(); else if (c.TipMessage.Visible) c.Close(); }
+				else if (top is TitleMenu t)
+				{
+					// sub-panels of the title (Special, Digital Novel, Start): their own Back buttons
+					foreach (var back in new[] { t.DigitalNovelBackButton, t.SpecialBackButton, t.StartBackButton })
+						if (Usable(back, t)) { Activate(back); break; }
+				}
 				else if (top is BasePage) E.Back();
 				else if (top is Wa2Phone) { EnsureFocus(top); if (_focus != null) Activate(_focus); }   // first-run guide: B = OK too
 				break;
@@ -288,6 +306,9 @@ public partial class Wa2Gamepad : Node
 		if (_scope != top) { _scope = top; _focus = null; }
 		if (_focus != null && Usable(_focus, top)) { Highlight(_focus); return; }
 		var list = Buttons(top);
+		if (top is UIConfirm ask && list.Contains(ask.ConfirmBtn)) { Highlight(ask.ConfirmBtn); return; }   // Yes first
+		// Save / Load: the slots fade in after the page tabs and Exit; start on a slot, not on those.
+		if (top is LoadSaveMenu lsm) list = list.Where(b => lsm.DataSlots.IsAncestorOf(b)).ToList();
 		if (list.Count == 0) { Highlight(null); return; }
 		// reading order: top row first, then left to right (centres within 24 px count as one row)
 		Highlight(list.OrderBy(b => Mathf.Round(b.GetGlobalRect().GetCenter().Y / 24f)).ThenBy(b => b.GetGlobalRect().GetCenter().X).First());
@@ -348,11 +369,15 @@ public partial class Wa2Gamepad : Node
 
 	private void Highlight(BaseButton b)
 	{
-		if (b == null || !GodotObject.IsInstanceValid(b)) { _ring?.Detach(); _focus = null; return; }
+		bool ringOk = GodotObject.IsInstanceValid(_ring);   // freed with its button when a menu rebuilds
+		if (b == null || !GodotObject.IsInstanceValid(b)) { if (ringOk) _ring.Detach(); _focus = null; return; }
 		_focus = b;
-		_ring ??= new FocusRing();
+		if (!ringOk) _ring = new FocusRing();
 		_ring.AttachTo(b);
 	}
+	/// <summary>True while the selection frame is drawn on the selected button (for tests).</summary>
+	public static bool RingOnFocus => Instance != null && GodotObject.IsInstanceValid(Instance._ring) &&
+		Instance._focus != null && Instance._ring.GetParent() == Instance._focus;
 
 	// A bright frame drawn over the selected button. It is a child of the button, so it follows
 	// the button's position, scale and fade without any coordinate maths.
@@ -367,7 +392,7 @@ public partial class Wa2Gamepad : Node
 			c.AddChild(this);
 			SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
 		}
-		public void Detach() { GetParent()?.RemoveChild(this); }
+		public void Detach() { if (IsInsideTree() || GetParent() != null) GetParent()?.RemoveChild(this); }
 		public override void _Process(double delta) { _t += delta; QueueRedraw(); }
 		public override void _Draw()
 		{
