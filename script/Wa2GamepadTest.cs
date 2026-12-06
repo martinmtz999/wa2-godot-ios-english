@@ -53,6 +53,16 @@ public partial class Wa2GamepadTest : Node
 		if (!ok) _fails++;
 		GD.Print($"gamepad-test: {(ok ? "PASS" : "FAIL")} {name} {detail}");
 	}
+	// `--gamepad-shots=DIR` (needs a real renderer, e.g. Xvfb): save a viewport PNG at the main moments.
+	private static readonly string ShotDir = OS.GetCmdlineUserArgs().FirstOrDefault(a => a.StartsWith("--gamepad-shots="))?["--gamepad-shots=".Length..];
+	private async Task Shot(string name)
+	{
+		if (ShotDir == null) return;
+		await Sleep(0.35);   // a few frames, so the selection frame is drawn
+		DirAccess.MakeDirRecursiveAbsolute(ShotDir);
+		E.GetViewport().GetTexture().GetImage().SavePng(ShotDir.PathJoin(name + ".png"));
+		GD.Print("gamepad-test: shot " + name);
+	}
 	private bool AtStory => E.State == Wa2EngineMain.GameState.GAME && Top == E.UiMgr.AdvMain;
 
 	private async Task Run()
@@ -93,6 +103,7 @@ public partial class Wa2GamepadTest : Node
 		bool blog = await Until(() => Top is BackLogMenu or NovelBackLogMenu);
 		Check("Y opens the backlog", blog, $"top={Top?.Name}");
 		await Sleep(0.6);
+		await Shot("05-backlog");
 		await Tap(JoyButton.DpadDown);   // scrolling must not crash or leave
 		await Tap(JoyButton.B);
 		Check("B closes the backlog", blog && await Until(() => AtStory, 4), $"top={Top?.Name}");
@@ -125,6 +136,7 @@ public partial class Wa2GamepadTest : Node
 		Check("Options: a button has controller focus", focus);
 		Check("Options: the selection frame is drawn on it", Wa2Gamepad.RingOnFocus);
 		var first = Wa2Gamepad.Focused;
+		await Shot("07-options");
 		string moved = "";
 		foreach (var d in new[] { JoyButton.DpadDown, JoyButton.DpadRight, JoyButton.DpadUp, JoyButton.DpadLeft })
 		{
@@ -171,9 +183,13 @@ public partial class Wa2GamepadTest : Node
 		{
 			await Sleep(0.6);
 			await Tap(JoyButton.DpadDown);
+			await Shot("04-choice");
 			await Tap(JoyButton.A);
 			Check("D-pad Down + A picks the 2nd choice", await Until(() => picked == 1, 3), $"picked={picked}");
 			Check("the choice box closes", await Until(() => !box.Visible, 3));
+			await Until(() => E.AdvMain.State == Wa2AdvMain.AdvState.WAIT_CLICK, 20);
+			await Sleep(1);
+			await Shot("03-story");   // the line after the choice: a normal reading screen
 		}
 
 		// 9. Save screen: LT opens it, selection starts on a slot, A saves (empty slot: no question).
@@ -190,6 +206,14 @@ public partial class Wa2GamepadTest : Node
 			var lsm = (LoadSaveMenu)Top;
 			await Until(() => Wa2Gamepad.Focused != null && lsm.DataSlots.IsAncestorOf(Wa2Gamepad.Focused), 4);
 			Check("Save screen: selection starts on a save slot", Wa2Gamepad.Focused != null && lsm.DataSlots.IsAncestorOf(Wa2Gamepad.Focused), Wa2Gamepad.Focused?.Name);
+			await Shot("06-save");
+			if (ShotDir != null)   // real renderer: only look, do not write a save
+			{
+				await Tap(JoyButton.B);
+				await Until(() => AtStory, 5);
+			}
+			else
+			{
 			await Tap(JoyButton.A);
 			Check("A on a slot writes the save file", await Until(() => FileAccess.FileExists(slot0), 6), slot0);
 			// The headless renderer has no screenshot for the save thumbnail (Wa2GameSav.SaveData then throws and the
@@ -199,6 +223,7 @@ public partial class Wa2GamepadTest : Node
 			Check("B closes the notice", await Until(() => Top is LoadSaveMenu, 3), $"top={Top?.Name}");
 			await Tap(JoyButton.B);
 			Check("B closes the Save screen", await Until(() => AtStory, 5), $"top={Top?.Name}");
+			}
 		}
 
 		// 10. Load screen: R1 opens it, selection starts on a slot, L1/R1 turn the page, B closes.
@@ -219,6 +244,8 @@ public partial class Wa2GamepadTest : Node
 			await Tap(JoyButton.B);
 			Check("B closes the Load screen", await Until(() => AtStory, 5), $"top={Top?.Name}");
 		}
+		// Shots run: leave an auto-save (slot 99) behind, so a later title run shows the "Resume?" question.
+		if (ShotDir != null && AtStory) { await Sleep(1); E.GameSav.SaveData(Wa2Quick.AutoSlot); GD.Print("gamepad-test: wrote the auto-save"); }
 	}
 
 	// Without --start: the title screen, driven by the pad up to a new game.
@@ -230,7 +257,13 @@ public partial class Wa2GamepadTest : Node
 			bool onTitle = E != null && E.State == Wa2EngineMain.GameState.TITLE;
 			title = onTitle && Top == E.UiMgr.TitleMenu;
 			if (title) break;
-			if (onTitle && Top == E.UiMgr.UIConfirm) { await Sleep(0.5); await Tap(JoyButton.B); }   // "Resume?": No
+			if (onTitle && Top == E.UiMgr.UIConfirm)   // "Resume?": No
+			{
+				await Sleep(0.8);
+				await Tap(JoyButton.DpadLeft);   // any pad press puts the frame on Yes
+				await Shot("02-resume");
+				await Tap(JoyButton.B);
+			}
 			else if (onTitle) await Sleep(0.5);                         // title fading in
 			else if (E != null && i % 4 == 3) await Tap(JoyButton.A);   // logo / movie: A skips it
 			else await Sleep(0.5);
@@ -250,6 +283,7 @@ public partial class Wa2GamepadTest : Node
 		Check("title: a menu button has controller focus", await Until(() => Wa2Gamepad.Focused != null, 5), Wa2Gamepad.Focused?.Name);
 		var tm = E.UiMgr.TitleMenu;
 		var start = Wa2Gamepad.Focused;
+		await Shot("01-title");
 		await Tap(JoyButton.DpadDown);
 		Check("title: D-pad Down moves to another button", Wa2Gamepad.Focused != null && Wa2Gamepad.Focused != start, $"{start?.Name} -> {Wa2Gamepad.Focused?.Name}");
 		for (int i = 0; i < 6 && Wa2Gamepad.Focused != tm.StartButton; i++)   // up to Start (which button was first depends on the saves)
