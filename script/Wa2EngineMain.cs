@@ -938,6 +938,7 @@ public void ClickAdv(bool click = false)
 				{
 					InitGame();
 					BootLog("Process:InitGame ok");
+						if (Wa2PcSaveTool.Run(this)) return;   // --pcsave=...: headless save conversion batch (tests)
 					Wa2PcSync.Attach(this);   // PC save sync (pcsync.cfg; off without it)
 					Wa2PcSync.Request("start");
 				}

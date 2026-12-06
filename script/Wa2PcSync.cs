@@ -19,9 +19,11 @@ using System.Threading.Tasks;
 //    so neither side loses a flag; only non-zero 256-byte chunks travel ("sparse");
 //  - each converted PC save goes to the same slot, unless the slot holds a save made on this phone:
 //    that one is kept and the PC one skipped (named once in the note; the quick save silently). A
-//    replaced PC copy is backed up to sav/pcsync-backup/ (newest 30); downloads are checked against
+//    replaced PC copy is backed up to sav/pcsync-backup/ (newest 200); downloads are checked against
 //    their SHA-256, written to .part and renamed; the slot is checked again right before writing.
 //  - the note waits for the title or the Load screen and closes itself after 3 s.
+// Two-way PC-format saves (2026-12-06; folder mode, when the PC's state.json says "pcformat": 1): the PC's own
+// save files travel both ways and the game reads/writes them natively (Wa2PcSaveFormat); see SyncTwoWay.
 // Godot APIs only (HttpRequest, HashingContext, Json): no native .NET crypto/zlib on iOS.
 public partial class Wa2PcSync : Node
 {
@@ -79,8 +81,9 @@ public partial class Wa2PcSync : Node
 
 	private async Task Run(string why)
 	{
-		if (_busy || _e.SysSav == null) return;
-		if (_ranOnce && why != "load" && Time.GetTicksMsec() - _lastRunMs < 15000) return;
+		if (_busy) { if (why == "save") _again = true; return; }     // a save made while a sync runs: once more afterwards
+		if (_e.SysSav == null) return;
+		if (_ranOnce && why != "load" && why != "save" && Time.GetTicksMsec() - _lastRunMs < 15000) return;
 		_busy = true; _ranOnce = true; _lastRunMs = Time.GetTicksMsec();
 		IPcTransport t = MakeTransport();
 		try
@@ -94,7 +97,7 @@ public partial class Wa2PcSync : Node
 			await SyncSaves(t, state);
 		}
 		catch (Exception ex) { Log($"{why}: error {ex.Message}"); }
-		finally { t?.End(); _busy = false; ShowNoteIfIdle(); }
+		finally { t?.End(); _busy = false; ShowNoteIfIdle(); if (_again) { _again = false; Request("save"); } }
 	}
 
 	// ---- transports: how the phone reaches the PC's data (same four calls, two ways) ----
@@ -104,6 +107,10 @@ public partial class Wa2PcSync : Node
 		Task<(Godot.Collections.Dictionary state, string error)> Connect();        // the PC's state, or why not
 		Task<(bool ok, string error, byte[] pcSparse)> Exchange(byte[] phoneSparse);  // send our progress, get the PC's (sparse)
 		Task<(bool ok, string error, byte[] data)> GetSave(string slot, string portSha);
+		Task<byte[]> GetPcSave(string tag);                                        // from-pc/save_<tag>.sav (folder mode), else null
+		bool HasPhoneSave(string tag);                                             // from-phone/save_<tag>.sav exists
+		bool PutPhoneSave(string tag, byte[] data);                                // ... write it (folder mode)
+		bool PutUnreadable(string json);                                           // from-phone/unreadable.json
 		void End();
 	}
 
@@ -138,6 +145,10 @@ public partial class Wa2PcSync : Node
 			var (ok, code, data) = await _s.Get($"/v1/slot/{slot}");
 			return (ok, code.ToString(), data);
 		}
+		public Task<byte[]> GetPcSave(string tag) => Task.FromResult<byte[]>(null);
+		public bool HasPhoneSave(string tag) => false;
+		public bool PutPhoneSave(string tag, byte[] data) => false;
+		public bool PutUnreadable(string json) => false;
 		public void End() { }
 	}
 
@@ -181,6 +192,22 @@ public partial class Wa2PcSync : Node
 		{
 			byte[] d = await ReadFile(_root.PathJoin("saves").PathJoin(portSha + ".sav"));
 			return d == null ? (false, "404", Array.Empty<byte>()) : (true, null, d);
+		}
+		public async Task<byte[]> GetPcSave(string tag) => Open() ? await ReadFile(_root.PathJoin("from-pc").PathJoin($"save_{tag}.sav")) : null;
+		public bool HasPhoneSave(string tag) => Open() && FileAccess.FileExists(_root.PathJoin("from-phone").PathJoin($"save_{tag}.sav"));
+		public bool PutPhoneSave(string tag, byte[] data)
+		{
+			if (!Open()) return false;
+			string dir = _root.PathJoin("from-phone");
+			DirAccess.MakeDirRecursiveAbsolute(dir);
+			return WriteFile(dir.PathJoin($"save_{tag}.sav"), data);
+		}
+		public bool PutUnreadable(string json)
+		{
+			if (!Open()) return false;
+			string dir = _root.PathJoin("from-phone");
+			DirAccess.MakeDirRecursiveAbsolute(dir);
+			return WriteFile(dir.PathJoin("unreadable.json"), json.ToUtf8Buffer());
 		}
 		public void End() { if (_fixed == null) Wa2FolderAccess.End(); _root = null; }
 
@@ -344,6 +371,7 @@ public partial class Wa2PcSync : Node
 		var got = new List<string>();
 		var kept = new List<string>();
 		var keys = new List<string>();
+		await SyncTwoWay(t, state, rec, hashes, got, kept);
 		foreach (var key in slots.Keys) keys.Add(key.AsString());
 		keys.Sort();
 		foreach (string slot in keys)
@@ -385,6 +413,123 @@ public partial class Wa2PcSync : Node
 		}
 	}
 
+	// ---- two-way PC-format saves (state.json "pcformat": 1, folder mode only) ----
+	// from-pc/save_NN.sav (+ save_Q = slot 98) are the PC's own saves; we read them natively
+	// (Wa2PcSaveFormat.PcToPort) and write ours as from-phone/save_NN.sav (PortToPc). Per slot pcsync.json
+	// "two" remembers: port = our file's SHA when last in step, remote = the PC copy's SHA when last in step,
+	// exp / expPort = the PC-format export we last offered and the local SHA it came from. Rules per slot:
+	//   only the PC copy changed       -> import it (backup of our file first, SHA check, .part + rename)
+	//   only our file changed          -> export it (the PC writes it into its save folder when WA2.exe is closed)
+	//   both changed (a conflict)      -> our file is kept and exported; the PC keeps the newer of the two and puts
+	//                                     the other in a free slot. We take the PC's copy of this slot only after our
+	//                                     export shows up under another slot (moved), or is the PC's copy (it won).
+	//   a PC save we cannot read (a sub-scene save) -> named in from-phone/unreadable.json; the PC converts it by
+	//                                     replay and the older state.json "slots" path below brings it in.
+	// A phone-made save is never replaced without the PC copy having changed AND ours being unchanged.
+	private static byte[] ScriptBytes(string n) => Wa2Resource.LoadFileBuffer(n + ".bnr");
+	private static bool HasResource(string f) => Wa2Resource.FileDic.ContainsKey(f.ToLowerInvariant());
+	private bool _again;
+
+	private async Task SyncTwoWay(IPcTransport t, Godot.Collections.Dictionary state, Godot.Collections.Dictionary rec,
+		Godot.Collections.Dictionary hashes, List<string> got, List<string> kept)
+	{
+		if (!state.ContainsKey("pcformat") || !state.ContainsKey("pc_saves")) return;
+		var pcs = state["pc_saves"].AsGodotDictionary();                       // slot -> {sha, date}
+		foreach (string k in new[] { "two", "unreadable", "exportfail" })
+			if (!rec.ContainsKey(k)) rec[k] = new Godot.Collections.Dictionary();
+		var two = rec["two"].AsGodotDictionary();
+		var unreadRec = rec["unreadable"].AsGodotDictionary();                 // slot -> PC sha we could not read
+		var legacy = rec["slots"].AsGodotDictionary();
+		var skippedRec = rec["skipped"].AsGodotDictionary();
+		var unreadNow = new Godot.Collections.Dictionary();
+		var slots = new SortedSet<string>(StringComparer.Ordinal);
+		foreach (var k in pcs.Keys) slots.Add(k.AsString());
+		for (int i = 0; i <= 98; i++) if (FileAccess.FileExists(_e.SavPath + $"sav{i:D2}.sav")) slots.Add(i.ToString("D2"));
+		string templatePath = _e.SavPath + "pcsync-template.sav";
+		foreach (string slot in slots)
+		{
+			if (slot == "99" || slot.Length != 2) continue;
+			string tag = slot == "98" ? "Q" : slot, path = _e.SavPath + $"sav{slot}.sav";
+			string remote = pcs.ContainsKey(slot) ? pcs[slot].AsGodotDictionary()["sha"].AsString() : null;
+			if (remote != null && unreadRec.ContainsKey(slot) && unreadRec[slot].AsString() == remote) { unreadNow[slot] = remote; continue; }
+			string local = FileSha(path, slot, hashes);
+			var S = two.ContainsKey(slot) ? two[slot].AsGodotDictionary() : new Godot.Collections.Dictionary();
+			string G(string k) => S.ContainsKey(k) && S[k].VariantType == Variant.Type.String ? S[k].AsString() : null;
+			string lPort = G("port"), lRemote = G("remote"), lExp = G("exp"), lExpPort = G("expPort");
+			// first sight of a slot: our copy still equal to the replay-converted PC save counts as unchanged
+			if (S.Count == 0 && local != null && remote != null && legacy.ContainsKey(slot) && legacy[slot].AsString() == local) lPort = local;
+			bool remoteChanged = remote != null && remote != lRemote, localChanged = local != null && local != lPort;
+			if (remote != null && remote == lExp)                               // our own export, back from the PC
+			{
+				remoteChanged = false; lRemote = remote;
+				if (local == lExpPort) { lPort = local; localChanged = false; }
+			}
+			bool import = false, export = false;
+			if (remoteChanged && !localChanged) import = true;
+			else if (!remoteChanged && localChanged) export = true;
+			else if (remoteChanged && localChanged)
+			{
+				export = true;
+				if (lExp != null)
+					foreach (var k in pcs.Keys)
+						if (k.AsString() != slot && pcs[k].AsGodotDictionary()["sha"].AsString() == lExp) { import = true; export = false; break; }
+				if (export && (!skippedRec.ContainsKey(slot) || skippedRec[slot].AsString() != remote)) { if (slot != "98") kept.Add(slot); skippedRec[slot] = remote; }
+			}
+			if (import)
+			{
+				byte[] pc = await t.GetPcSave(tag);
+				if (pc == null || Sha(pc) != remote) { Log($"slot {slot}: PC save not downloaded yet"); goto store; }
+				byte[] port;
+				try { port = Wa2PcSaveFormat.PcToPort(pc, ScriptBytes, HasResource); }
+				catch (Exception ex)
+				{
+					Log($"slot {slot}: PC save not read natively ({ex.Message}); the PC converts it instead");
+					unreadNow[slot] = remote; goto store;
+				}
+				if (FileSha(path, slot, hashes) != local) { Log($"slot {slot}: saved on the phone meanwhile, kept"); if (slot != "98") kept.Add(slot); goto store; }
+				if (local != null) Backup(path, slot);
+				using (var f = FileAccess.Open(path + ".part", FileAccess.ModeFlags.Write)) f.StoreBuffer(port);
+				DirAccess.RenameAbsolute(path + ".part", path);
+				using (var f = FileAccess.Open(templatePath, FileAccess.ModeFlags.Write)) f.StoreBuffer(pc);
+				string now = FileSha(path, slot, hashes);
+				S["port"] = now; S["remote"] = remote; S.Remove("exp"); S.Remove("expPort"); legacy[slot] = now;
+				got.Add(slot);
+				Log($"slot {slot}: from the PC, native");
+				goto done;
+			}
+			if (export)
+			{
+				var fails = rec["exportfail"].AsGodotDictionary();
+				if (fails.ContainsKey(slot) && fails[slot].AsString() == local) goto store;
+				byte[] tpl = FileAccess.FileExists(templatePath) ? FileAccess.GetFileAsBytes(templatePath) : await t.GetPcSave(tag);
+				byte[] pcb;
+				try { pcb = Wa2PcSaveFormat.PortToPc(FileAccess.GetFileAsBytes(path), tpl, ScriptBytes); }
+				catch (Exception ex)
+				{
+					Log($"slot {slot}: not offered to the PC ({ex.Message})");
+					fails[slot] = local; goto store;
+				}
+				string exp = Sha(pcb);
+				if (remote == exp) { lPort = local; lRemote = remote; S.Remove("exp"); S.Remove("expPort"); goto store; }   // the PC already has this very save
+				if (exp != lExp || !t.HasPhoneSave(tag))
+				{
+					if (!t.PutPhoneSave(tag, pcb)) { Log($"slot {slot}: cannot write from-phone/save_{tag}.sav"); goto store; }
+					Log($"slot {slot}: offered to the PC");
+				}
+				lExp = exp; lExpPort = local;
+			}
+			store:
+			if (lPort != null) S["port"] = lPort;
+			if (lRemote != null) S["remote"] = lRemote;
+			if (lExp != null) { S["exp"] = lExp; S["expPort"] = lExpPort ?? ""; }
+			done:
+			if (S.Count > 0) two[slot] = S;
+		}
+		rec["unreadable"] = unreadNow;
+		string json = Json.Stringify(unreadNow);
+		if (!rec.ContainsKey("unreadableSent") ? unreadNow.Count > 0 : rec["unreadableSent"].AsString() != json)
+			if (t.PutUnreadable(json)) rec["unreadableSent"] = json;
+	}
 	// SHA-256 of a save, remembered with its modification time and size (hashing ~80 saves on every
 	// return to the app would stall a frame).
 	private static string FileSha(string path, string slot, Godot.Collections.Dictionary hashes)
@@ -409,7 +554,7 @@ public partial class Wa2PcSync : Node
 		return t.Length <= 40 ? t : $"Kept {kept.Count} phone saves (not replaced)";
 	}
 
-	// Copy of a save about to be replaced; the newest 30 are kept.
+	// Copy of a save about to be replaced; the newest 200 are kept (a first native import replaces up to 80 slots at once).
 	private void Backup(string path, string slot)
 	{
 		string dir = _e.SavPath + "pcsync-backup";
@@ -418,7 +563,7 @@ public partial class Wa2PcSync : Node
 		var files = new List<(ulong t, string f)>();
 		foreach (string f in DirAccess.GetFilesAt(dir)) files.Add((FileAccess.GetModifiedTime($"{dir}/{f}"), f));
 		files.Sort();
-		for (int i = 0; i < files.Count - 30; i++) DirAccess.RemoveAbsolute($"{dir}/{files[i].f}");
+		for (int i = 0; i < files.Count - 200; i++) DirAccess.RemoveAbsolute($"{dir}/{files[i].f}");
 	}
 
 	// The note waits for the title or the Load screen, so it never covers the story. It closes itself

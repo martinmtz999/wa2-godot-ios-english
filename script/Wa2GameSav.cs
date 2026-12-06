@@ -432,6 +432,7 @@ public class Wa2GameSav
 		SaveBacklogs(file);
 		SaveScriptNames(file);
 		file.Close();
+		if (idx != 99) Wa2PcSync.Request("save");     // PC sync: offer this save to the PC in its own format (not the auto-save)
 	}
 	public void LoadData(int idx)
 	{
