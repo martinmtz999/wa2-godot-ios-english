@@ -38,8 +38,8 @@ public static class Wa2PhoneOptions
 				"Hide the side buttons while reading; tap a side bar to show them."),
 			new Row("Haptics", new[] { "On", "Off" }, () => Wa2Phone.Haptics ? 0 : 1, k => Wa2Phone.SetHaptics(k == 0),
 				"Light taps on button presses and a few dramatic moments."),
-			new Row("Gesture Guide", new[] { "Show" }, () => -1, _ => Wa2Phone.OpenGuide(Wa2EngineMain.Engine),
-				"Shows the touch gestures: tap, hold, swipes and the Skip button.", true),
+			new Row("Guide / Sync", new[] { "Gestures", "Sync Folder" }, () => -1, k => { if (k == 0) Wa2Phone.OpenGuide(Wa2EngineMain.Engine); else Wa2FolderAccess.Pick(); },
+				"Gestures: the touch guide. Sync Folder: pick iCloud Drive/WA2 Sync (saves from the PC).", true),
 		}),
 	};
 

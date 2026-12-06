@@ -100,7 +100,8 @@ public static class Wa2Autoplay
 			if (Args.Contains("--title-open=load")) GD.Print($"autoplay: Continue opened load page {Wa2EngineMain.Engine.UiMgr.LoadSaveMenu._pageNum + 1}");
 			GD.Print($"autoplay: top ui = {Wa2EngineMain.Engine.UiMgr.UiQueue.Peek()?.Name}");
 		}
-		Wa2EngineMain.Engine.GetViewport().GetTexture().GetImage().SavePng(TitleShot);
+		// `godot --headless` has no frame to save (PC sync tests on a machine without a screen): same log line, no picture.
+		if (DisplayServer.GetName() != "headless") Wa2EngineMain.Engine.GetViewport().GetTexture().GetImage().SavePng(TitleShot);
 		GD.Print("autoplay: title saved");
 		Wa2EngineMain.Engine.GetTree().Quit(0);
 	}

@@ -9,6 +9,11 @@ using System.Threading.Tasks;
 // At home the PC is reached directly over Wi-Fi (no VPN); the address it reports is remembered, so a
 // new one from the router arrives by itself. Otherwise Tailscale (the VPN may be switched on only while
 // the game is open, by an iOS Shortcut). Requests are signed (HMAC), the key itself never travels.
+// Second transport (2026-12-06): a shared iCloud Drive folder instead of a network. pcsync.cfg
+// {"folder": "/path"} (desktop, tests) or, on the iPhone, the folder picked in Options -> OPTION 4
+// (Wa2FolderAccess keeps a bookmark); wa2sync.py "folder mode" writes state.json, saves/<sha>.sav and
+// progress-pc.bin there and reads progress-phone.bin. A folder wins over a URL; neither = sync off.
+// Everything below the transport (merge rules, slots, backups, note) is the same for both.
 // When the game starts, returns to the front, or opens the Load screen (and every 5 min, progress only):
 //  - progress (sys.sav read marks, CG unlocks, system flags) is merged both ways with a bitwise OR,
 //    so neither side loses a flag; only non-zero 256-byte chunks travel ("sparse");
@@ -24,7 +29,7 @@ public partial class Wa2PcSync : Node
 	private static Wa2PcSync _sync;
 	private Wa2EngineMain _e;
 	private HttpRequest _http;
-	private string _url, _key, _base;
+	private string _url, _key, _base, _folder = "";
 	private readonly List<string> _lan = new();
 	private bool _busy, _ranOnce;
 	private ulong _lastRunMs;
@@ -37,17 +42,28 @@ public partial class Wa2PcSync : Node
 		try
 		{
 			string cfgPath = OS.GetUserDataDir().PathJoin("pcsync.cfg");
-			if (!FileAccess.FileExists(cfgPath)) { e.BootLog("PcSync: off (no pcsync.cfg)"); return; }
-			var v = Json.ParseString(FileAccess.GetFileAsString(cfgPath));
-			var cfg = v.VariantType == Variant.Type.Dictionary ? v.AsGodotDictionary() : null;
-			if (cfg == null || !cfg.ContainsKey("url") || !cfg.ContainsKey("key")) { e.BootLog("PcSync: off (pcsync.cfg unreadable)"); return; }
-			var s = new Wa2PcSync { _e = e, _url = cfg["url"].AsString().TrimEnd('/'), _key = cfg["key"].AsString(), Name = "Wa2PcSync" };
-			if (cfg.ContainsKey("lan")) foreach (var u in cfg["lan"].AsGodotArray()) s._lan.Add(u.AsString().TrimEnd('/'));
-			s._http = new HttpRequest { Timeout = 20, UseThreads = true };
-			s.AddChild(s._http);
+			bool hasCfg = FileAccess.FileExists(cfgPath), hasBookmark = Wa2FolderAccess.HasBookmark;
+			if (!hasCfg && !hasBookmark) { e.BootLog("PcSync: off (no pcsync.cfg)"); return; }
+			Godot.Collections.Dictionary cfg = null;
+			if (hasCfg)
+			{
+				var v = Json.ParseString(FileAccess.GetFileAsString(cfgPath));
+				cfg = v.VariantType == Variant.Type.Dictionary ? v.AsGodotDictionary() : null;
+			}
+			string folder = cfg != null && cfg.ContainsKey("folder") ? cfg["folder"].AsString() : "";
+			bool http = cfg != null && cfg.ContainsKey("url") && cfg.ContainsKey("key");
+			if (folder == "" && !http && !hasBookmark) { e.BootLog("PcSync: off (pcsync.cfg unreadable)"); return; }
+			var s = new Wa2PcSync { _e = e, _folder = folder, Name = "Wa2PcSync" };
+			if (http)
+			{
+				s._url = cfg["url"].AsString().TrimEnd('/'); s._key = cfg["key"].AsString();
+				if (cfg.ContainsKey("lan")) foreach (var u in cfg["lan"].AsGodotArray()) s._lan.Add(u.AsString().TrimEnd('/'));
+				s._http = new HttpRequest { Timeout = 20, UseThreads = true };
+				s.AddChild(s._http);
+			}
 			e.AddChild(s);
 			_sync = s;
-			e.BootLog("PcSync: on, " + s._url);
+			e.BootLog("PcSync: on, " + (folder != "" ? "folder " + folder : hasBookmark ? "iCloud folder (picked)" : s._url));
 		}
 		catch (Exception ex) { e.BootLog("PcSync: off (" + ex.Message + ")"); }
 	}
@@ -66,17 +82,128 @@ public partial class Wa2PcSync : Node
 		if (_busy || _e.SysSav == null) return;
 		if (_ranOnce && why != "load" && Time.GetTicksMsec() - _lastRunMs < 15000) return;
 		_busy = true; _ranOnce = true; _lastRunMs = Time.GetTicksMsec();
+		IPcTransport t = MakeTransport();
 		try
 		{
+			if (t == null) return;
 			// every 5 min: progress only, only when it changed, to the address that worked last time
-			if (why == "timer") { if (_base != null) await SyncProgress(true); return; }
-			var (state, code) = await FindPc();
-			if (state == null) { _base = null; Log(code == 1 ? "PC not found (an address answered, not the sync program)" : $"PC not reachable ({code})"); return; }
-			await SyncProgress(false);
-			await SyncSaves(state);
+			if (why == "timer") { if (t.Ready) await SyncProgress(t, true); return; }
+			var (state, err) = await t.Connect();
+			if (state == null) { Log(err); return; }
+			await SyncProgress(t, false);
+			await SyncSaves(t, state);
 		}
 		catch (Exception ex) { Log($"{why}: error {ex.Message}"); }
-		finally { _busy = false; ShowNoteIfIdle(); }
+		finally { t?.End(); _busy = false; ShowNoteIfIdle(); }
+	}
+
+	// ---- transports: how the phone reaches the PC's data (same four calls, two ways) ----
+	private interface IPcTransport
+	{
+		bool Ready { get; }                                                        // can progress be sent now without Connect (timer)?
+		Task<(Godot.Collections.Dictionary state, string error)> Connect();        // the PC's state, or why not
+		Task<(bool ok, string error, byte[] pcSparse)> Exchange(byte[] phoneSparse);  // send our progress, get the PC's (sparse)
+		Task<(bool ok, string error, byte[] data)> GetSave(string slot, string portSha);
+		void End();
+	}
+
+	// A folder wins over a URL. pcsync.cfg "folder" is a plain path (desktop, tests); without it, the
+	// folder picked on the iPhone (bookmark), if any.
+	private IPcTransport MakeTransport()
+	{
+		if (_folder != "") return new FolderTransport(this, _folder);
+		if (Wa2FolderAccess.HasBookmark) return new FolderTransport(this, null);
+		return _http != null ? new HttpTransport(this) : null;
+	}
+
+	private sealed class HttpTransport : IPcTransport
+	{
+		private readonly Wa2PcSync _s;
+		public HttpTransport(Wa2PcSync s) { _s = s; }
+		public bool Ready => _s._base != null;
+		public async Task<(Godot.Collections.Dictionary, string)> Connect()
+		{
+			var (state, code) = await _s.FindPc();
+			if (state != null) return (state, null);
+			_s._base = null;
+			return (null, code == 1 ? "PC not found (an address answered, not the sync program)" : $"PC not reachable ({code})");
+		}
+		public async Task<(bool, string, byte[])> Exchange(byte[] phoneSparse)
+		{
+			var (ok, code, body) = await _s.Send("/v1/sys", phoneSparse);
+			return (ok, code.ToString(), body);
+		}
+		public async Task<(bool, string, byte[])> GetSave(string slot, string portSha)
+		{
+			var (ok, code, data) = await _s.Get($"/v1/slot/{slot}");
+			return (ok, code.ToString(), data);
+		}
+		public void End() { }
+	}
+
+	// Files in a shared (iCloud Drive) folder, written by wa2sync.py folder mode: state.json,
+	// saves/<port sha>.sav, progress-pc.bin; we write progress-phone.bin. Every write is .part + rename.
+	// A file that is only in the cloud ("." + name + ".icloud" placeholder) is requested and waited
+	// for, up to 20 s. Only the exact names are read, so iCloud conflict copies ("state 2.json") never count.
+	private sealed class FolderTransport : IPcTransport
+	{
+		private readonly Wa2PcSync _s;
+		private readonly string _fixed;            // null = the folder picked on the phone (bookmark)
+		private string _root;
+		public FolderTransport(Wa2PcSync s, string fixedPath) { _s = s; _fixed = fixedPath; }
+		public bool Ready => _root != null;
+		public async Task<(Godot.Collections.Dictionary, string)> Connect()
+		{
+			_root = _fixed ?? Wa2FolderAccess.Begin();
+			if (_root == null || !DirAccess.DirExistsAbsolute(_root)) { _root = null; return (null, "sync folder not available (iCloud Drive off, or pick the folder again)"); }
+			byte[] body = await ReadFile(_root.PathJoin("state.json"));
+			if (body == null) return (null, "sync folder has no state.json yet (the PC has not written it)");
+			var st = State(body);
+			return st == null ? (null, "sync folder: state.json unreadable") : (st, null);
+		}
+		public async Task<(bool, string, byte[])> Exchange(byte[] phoneSparse)
+		{
+			string mine = _root.PathJoin("progress-phone.bin");
+			byte[] had = FileAccess.FileExists(mine) ? FileAccess.GetFileAsBytes(mine) : null;
+			// rewrite only when it differs (every rewrite is an iCloud upload)
+			if ((had == null || Sha(had) != Sha(phoneSparse)) && !WriteFile(mine, phoneSparse))
+				return (false, "cannot write progress-phone.bin", Array.Empty<byte>());
+			return (true, null, await ReadFile(_root.PathJoin("progress-pc.bin")) ?? new byte[4]);
+		}
+		public async Task<(bool, string, byte[])> GetSave(string slot, string portSha)
+		{
+			byte[] d = await ReadFile(_root.PathJoin("saves").PathJoin(portSha + ".sav"));
+			return d == null ? (false, "404", Array.Empty<byte>()) : (true, null, d);
+		}
+		public void End() { if (_fixed == null) Wa2FolderAccess.End(); _root = null; }
+
+		private static bool WriteFile(string p, byte[] data)
+		{
+			using (var f = FileAccess.Open(p + ".part", FileAccess.ModeFlags.Write))
+			{
+				if (f == null) return false;
+				f.StoreBuffer(data);
+			}
+			return DirAccess.RenameAbsolute(p + ".part", p) == Error.Ok;
+		}
+
+		private async Task<byte[]> ReadFile(string p)
+		{
+			string placeholder = p.GetBaseDir().PathJoin("." + p.GetFile() + ".icloud");
+			bool asked = false;
+			for (int i = 0; i < 40; i++)
+			{
+				if (FileAccess.FileExists(p))
+				{
+					byte[] b = FileAccess.GetFileAsBytes(p);
+					if (b != null && b.Length > 0) return b;
+				}
+				else if (!FileAccess.FileExists(placeholder)) return null;
+				if (!asked) { Wa2FolderAccess.StartDownload(p); asked = true; }
+				await _s.ToSignal(_s.GetTree().CreateTimer(0.5), SceneTreeTimer.SignalName.Timeout);
+			}
+			return null;
+		}
 	}
 
 	// The home address(es) first (remembered from the PC's last answer, then pcsync.cfg), 3 s each, then
@@ -131,13 +258,13 @@ public partial class Wa2PcSync : Node
 	}
 
 	// ---- progress ----
-	private async Task SyncProgress(bool onlyIfChanged)
+	private async Task SyncProgress(IPcTransport t, bool onlyIfChanged)
 	{
 		byte[] sparse = ToSparse(ReadSys());
 		string sent = Sha(sparse);
 		if (onlyIfChanged && sent == _lastSentSha) return;
-		var (ok, code, body) = await Send("/v1/sys", sparse);
-		if (!ok) { Log($"progress: send failed ({code})"); return; }
+		var (ok, err, body) = await t.Exchange(sparse);
+		if (!ok) { Log($"progress: send failed ({err})"); return; }
 		_lastSentSha = sent;
 		byte[] now = ReadSys();                       // read again: the game may have set marks meanwhile
 		int added = 0, n = body.Length >= 4 ? BitConverter.ToInt32(body, 0) : 0, p = 4;
@@ -189,7 +316,7 @@ public partial class Wa2PcSync : Node
 	}
 
 	// ---- saves ----
-	private async Task SyncSaves(Godot.Collections.Dictionary state)
+	private async Task SyncSaves(IPcTransport t, Godot.Collections.Dictionary state)
 	{
 		var slots = state["slots"].AsGodotDictionary();
 		var known = state["known"].AsGodotDictionary();       // port_sha -> pc_sha: saves made from PC saves
@@ -228,7 +355,7 @@ public partial class Wa2PcSync : Node
 				skippedRec[slot] = want;
 				continue;
 			}
-			var (ok, code, data) = await Get($"/v1/slot/{slot}");
+			var (ok, code, data) = await t.GetSave(slot, want);
 			if (!ok || Sha(data) != want) { Log($"slot {slot}: download failed ({code})"); continue; }
 			// The player may have saved into this slot while the download ran: look again, keep theirs.
 			if (FileSha(path, slot, hashes) != have) { Log($"slot {slot}: saved on the phone meanwhile, kept"); if (slot != "98") kept.Add(slot); skippedRec[slot] = want; continue; }
