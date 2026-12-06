@@ -88,9 +88,22 @@ public static class Wa2PhoneOptions
 		}
 		_details = new Wa2Label { Position = new Vector2(150, 441), FontSize = 18, Color = new Color(0.72f, 0.8f, 0.84f), MaxChars = 46, MaxLines = 1 };
 		page.AddChild(_details);
+		AddStatsButton(page);
 		Wa2FolderAccess.OnPicked = () => ShowDetails("Sync folder: " + Wa2FolderAccess.PickedName);
 		AddTab(m);
 		Refresh();
+	}
+
+	// "Stats / VNDB" in the Details strip, right side (the Details text ends near x 570): opens Wa2StatsPanel.
+	private static void AddStatsButton(TextureRect page)
+	{
+		var label = new Wa2Label { Position = new Vector2(790, 441), FontSize = 18, Color = new Color(0.45f, 0.95f, 1f), MaxChars = 20, MaxLines = 1 };
+		page.AddChild(label);
+		label.SetText("Stats / VNDB");
+		var b = new Button { Flat = true, Position = new Vector2(776, 434), Size = new Vector2(190, 28), FocusMode = Control.FocusModeEnum.None };
+		foreach (var s in new[] { "normal", "hover", "pressed", "focus" }) b.AddThemeStyleboxOverride(s, new StyleBoxEmpty());
+		b.Pressed += () => { Wa2Quick.Haptic(); Wa2StatsPanel.Open(); };
+		page.AddChild(b);
 	}
 
 	// Fourth tab: the row of tabs moves left by one tab so all four fit inside the 1280 frame.

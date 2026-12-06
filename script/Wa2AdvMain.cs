@@ -483,6 +483,7 @@ public partial class Wa2AdvMain : Control
 			NameLabel.Update(-1);
 		}
 		AdvShow(fade);
+		Wa2Stats.OnLine(_engine.ScriptIdx * 4096 + _engine.CurMessageIdx);
 		if (_engine.GetReadMessage(_engine.CurMessageIdx))
 		{
 			_engine.HasReadMessage = true;

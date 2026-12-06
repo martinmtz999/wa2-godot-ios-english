@@ -202,6 +202,8 @@ public partial class Wa2UiMgr : Control
 
 		TitleMenu.Open();
 		JumpScene(TitleMenu);
+		Wa2Stats.Flush();
+		Wa2Vndb.OnTitle();
 	}
 	public void OpenUICalender()
 	{

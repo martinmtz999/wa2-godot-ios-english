@@ -453,6 +453,7 @@ public partial class Wa2EngineMain : Control
 	}
 	public override void _ExitTree()
 	{
+		Wa2Stats.Flush(true);
 		SysSav.Close();
 	}
 	public override void _Notification(int what)
@@ -464,10 +465,13 @@ public partial class Wa2EngineMain : Control
 		// Back in the app: fetch new PC saves and progress (Wa2PcSync; at most every 15 s).
 		if (what == NotificationApplicationResumed || what == NotificationApplicationFocusIn)
 			Wa2PcSync.Request("resume");
+		if (what == NotificationApplicationResumed || what == NotificationApplicationFocusIn)
+			Wa2Vndb.OnResume();   // send VNDB updates that were waiting
 		// iOS can close a backgrounded app: save first (slot Wa2Quick.AutoSlot).
 		if (what == NotificationApplicationPaused || what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut)
 		{
 			Wa2Quick.AutoSave(this);
+			Wa2Stats.Flush();
 			SysSav?.Flush();   // read marks are written byte by byte; don't lose them if iOS closes the app
 		}
 		// Leaving the app (iOS app switcher, home swipe, a call): the system gesture starts as a touch
@@ -666,6 +670,8 @@ public partial class Wa2EngineMain : Control
 		Wa2Panorama.Attach(this);
 
 		VideoPlayer.Finished += OnVideoFinished;
+		try { Wa2Vndb.Init(this); Wa2Stats.Init(this); }   // reading stats, optional VNDB link
+		catch (System.Exception ex) { BootLog("Stats/VNDB: off (" + ex.Message + ")"); }
 		State = GameState.LOGO;
 		// GD.Print(Time.GetTicksMsec());
 		// GetTree().ChangeSceneToFile("res://scene/as/title_menu.tscn");
@@ -986,6 +992,7 @@ public void ClickAdv(bool click = false)
 		else if (State == GameState.GAME)
 		{
 			Wa2Autoplay.Tick(delta);
+			Wa2Stats.Tick(delta);
 			InputKeyHandling();
 			UpdateTimer(delta);
 			UpdateFrame(delta);
@@ -1389,6 +1396,7 @@ public void ClickAdv(bool click = false)
 	}
 	public void SetScriptIdx(string name)
 	{
+		Wa2Stats.OnScene(name);
 		string key = name.ToLower();
 		int idx = Array.IndexOf(Wa2Def.ScriptList, key);
 		// English patch split scenes ("1006_2", "2031_3") are not in ScriptList. Each is a copy of its

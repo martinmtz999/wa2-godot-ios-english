@@ -147,6 +147,9 @@ public partial class Wa2StatsTest : Node
 				await Wa2Vndb.Flush();
 				Say("queue", Wa2Vndb.QueueLength);
 				break;
+			case "shots":
+				await Shots();
+				break;
 			case "unlink":
 				await Wa2Vndb.Link(GoodToken);
 				Wa2Vndb.Unlink();
@@ -155,5 +158,52 @@ public partial class Wa2StatsTest : Node
 				await Wa2Vndb.Flush();
 				break;
 		}
+	}
+
+	// Pictures of the new screens (tools/stats/shots.py runs this on the off-screen display, with a fake VNDB
+	// server and a seeded scratch user folder): --shots-dir=DIR
+	private void Snap(string dir, string name)
+	{
+		DirAccess.MakeDirRecursiveAbsolute(dir);
+		GetViewport().GetTexture().GetImage().SavePng(dir.PathJoin(name + ".png"));
+		Say("shot", name);
+	}
+
+	private Wa2StatsPanel Panel() => E.GetChildren().OfType<Wa2StatsPanel>().FirstOrDefault();
+	private static void Press(Node panel, int index)
+	{
+		var b = panel.FindChildren("*", "Button", true, false).Cast<Button>().ToList();
+		b[index].EmitSignal(BaseButton.SignalName.Pressed);
+	}
+
+	private async Task Shots()
+	{
+		string dir = Args.First(a => a.StartsWith("--shots-dir="))["--shots-dir=".Length..];
+		for (int i = 0; i < 3600 && E.State != Wa2EngineMain.GameState.TITLE; i++) await Sleep(0.1);
+		await Sleep(3);
+		Say("state", E.State);
+		E.UiMgr.OpenPhoneOptions();
+		await Sleep(2);
+		Snap(dir, "01-options-page4-stats-button");
+		Wa2StatsPanel.Open();
+		await Sleep(1.5);
+		Snap(dir, "02-stats-panel-not-linked");
+		Press(Panel(), 0);                                  // Link
+		await Sleep(1);
+		Snap(dir, "03-paste-box");
+		Panel().FindChildren("*", "LineEdit", true, false).Cast<LineEdit>().First().Text = GoodToken;
+		Press(Panel(), 1);                                  // OK
+		for (int i = 0; i < 100 && !Wa2Vndb.Linked; i++) await Sleep(0.1);
+		await Sleep(1);
+		Snap(dir, "04-linked-as");
+		Press(Panel(), 2);                                  // Close
+		await Sleep(0.5);
+		E.Back();                                           // close Options
+		await Sleep(2);
+		// Rate prompt (title), as it appears after the Closing Chapter ends.
+		Wa2Stats.SetRateState("pending");
+		Wa2StatsPanel.OpenRating();
+		await Sleep(1.5);
+		Snap(dir, "05-rate-prompt");
 	}
 }

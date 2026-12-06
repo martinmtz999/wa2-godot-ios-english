@@ -919,6 +919,7 @@ public class Wa2Func
 	}
 	public bool GoTitle(List<Wa2Var> args)
 	{
+		Wa2Stats.OnScriptEnd();   // the chapter the script is in ended
 		_engine.UiMgr.OpenTitleMenu();
 		return true;
 	}
