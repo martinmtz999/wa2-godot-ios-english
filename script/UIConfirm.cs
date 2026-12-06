@@ -56,8 +56,8 @@ public partial class UIConfirm : Control
     Show();
     ConfirmLabel.Text = text1;
     TipLabel.Text = text2;
-    GameText(ConfirmMessage, ConfirmLabel, text1, 62);   // above the Yes / No buttons (box 544x216)
-    GameText(TipMessage, TipLabel, text2, 56);           // middle of the notice (box 480x112)
+    GameText(ConfirmMessage, ConfirmLabel, text1, 81);   // centred between the frame top and the Yes / No buttons (box 544x216)
+    GameText(TipMessage, TipLabel, text2, 63);           // middle of the notice frame (box 480x112; the art sits lower than the box)
     ConfirmAction = action;
     if (confirm)
     {
