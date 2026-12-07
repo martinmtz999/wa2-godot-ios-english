@@ -34,6 +34,59 @@ public static class Wa2FolderAccess
 	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern byte MsgBool(IntPtr r, IntPtr s);
 	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern UIntPtr MsgLen(IntPtr r, IntPtr s);
 	[DllImport("/usr/lib/libSystem.B.dylib")] private static extern IntPtr dlopen(string path, int mode);
+	// [DEBUG-pick] helpers
+	[DllImport(Objc)] private static extern IntPtr sel_getName(IntPtr sel);
+	[DllImport(Objc)] private static extern IntPtr object_getClassName(IntPtr obj);
+	[DllImport(Objc)] private static extern IntPtr class_getInstanceMethod(IntPtr cls, IntPtr sel);
+	[DllImport(Objc)] private static extern IntPtr method_getImplementation(IntPtr m);
+	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern byte MsgRs(IntPtr r, IntPtr s, IntPtr a);
+	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern void MsgSetByte(IntPtr r, IntPtr s, byte v);
+	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern double MsgDouble(IntPtr r, IntPtr s);
+	public static bool PickerUp;
+	private static IntPtr _picker;
+	private static readonly System.Collections.Generic.HashSet<string> _seenSel = new();
+	public static void Dbg(string s)
+	{
+		try
+		{
+			string p = "user://boot.log"; string prev = "";
+			if (FileAccess.FileExists(p)) { using var r = FileAccess.Open(p, FileAccess.ModeFlags.Read); if (r != null) prev = r.GetAsText(); }
+			using var f = FileAccess.Open(p, FileAccess.ModeFlags.Write);
+			if (f != null) f.StoreString(prev + $"[{Time.GetTicksMsec()}] [DEBUG-pick] {s}\n");
+		}
+		catch { }
+	}
+	private static string CN(IntPtr o) => o == IntPtr.Zero ? "nil" : Marshal.PtrToStringUTF8(object_getClassName(o));
+	private static int Cnt(IntPtr arr) => arr == IntPtr.Zero ? 0 : (int)(ulong)MsgLen(arr, S("count"));
+	private static string Grs(IntPtr view)
+	{
+		if (view == IntPtr.Zero) return "nil";
+		IntPtr a = Msg(view, S("gestureRecognizers")); int n = Cnt(a); var sb = new System.Text.StringBuilder();
+		for (int i = 0; i < n; i++) sb.Append(CN(Msg(a, S("objectAtIndex:"), (IntPtr)i))).Append(',');
+		return n + "[" + sb + "]";
+	}
+	private static void DumpState(string tag)
+	{
+		try
+		{
+			IntPtr app = Msg(objc_getClass("UIApplication"), S("sharedApplication"));
+			IntPtr wins = Msg(app, S("windows")); int n = Cnt(wins);
+			Dbg($"{tag}: windows={n} keyWindow={CN(Msg(app, S("keyWindow")))}");
+			for (int i = 0; i < n; i++)
+			{
+				IntPtr w = Msg(wins, S("objectAtIndex:"), (IntPtr)i);
+				IntPtr rvc = Msg(w, S("rootViewController"));
+				Dbg($"{tag}: win[{i}] {CN(w)} level={MsgDouble(w, S("windowLevel"))} hidden={MsgBool(w, S("isHidden"))} rootVC={CN(rvc)} presented={CN(Msg(rvc, S("presentedViewController")))} winGRs={Grs(w)} rootViewGRs={Grs(Msg(rvc, S("view")))}");
+			}
+			Dbg($"{tag}: top={CN(TopViewController())}");
+			if (_picker != IntPtr.Zero)
+			{
+				IntPtr pv = Msg(_picker, S("view"));
+				Dbg($"{tag}: picker delegateIsOurs={Msg(_picker, S("delegate")) == _delegate} presentingVC={CN(Msg(_picker, S("presentingViewController")))} viewWindow={CN(Msg(pv, S("window")))} beingPresented={MsgBool(_picker, S("isBeingPresented"))} beingDismissed={MsgBool(_picker, S("isBeingDismissed"))} style={(long)Msg(_picker, S("modalPresentationStyle"))} pickerGRs={Grs(pv)}");
+			}
+		}
+		catch (Exception ex) { Dbg(tag + ": dump failed " + ex.Message); }
+	}
 
 	private static IntPtr S(string n) => sel_registerName(n);
 	private static IntPtr Str(string s) => Msg(objc_getClass("NSString"), S("stringWithUTF8String:"), s);
@@ -60,7 +113,16 @@ public static class Wa2FolderAccess
 			dlopen("/System/Library/Frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers", 2);
 			IntPtr utType = objc_getClass("UTType");
 			IntPtr pickerCls = objc_getClass("UIDocumentPickerViewController");
-			if (utType != IntPtr.Zero)      // iOS 14+: open content type "public.folder"
+			string variant = "0";   // [DEBUG-pick] user://pickvariant.txt selects an experiment
+			if (FileAccess.FileExists("user://pickvariant.txt")) { using var vf = FileAccess.Open("user://pickvariant.txt", FileAccess.ModeFlags.Read); variant = vf.GetAsText().Trim(); }
+			Dbg($"Pick start variant={variant} ios={OS.GetVersion()} utType={utType != IntPtr.Zero} pickerCls={pickerCls != IntPtr.Zero} delegateClass={CN(_delegate)} respondsDidPick={MsgRs(_delegate, S("respondsToSelector:"), S("documentPicker:didPickDocumentsAtURLs:"))} respondsCancel={MsgRs(_delegate, S("respondsToSelector:"), S("documentPickerWasCancelled:"))}");
+			DumpState("before");
+			if (variant == "2")
+			{
+				IntPtr types2 = Msg(objc_getClass("NSArray"), S("arrayWithObject:"), Str("public.folder"));
+				picker = MsgInit2(Msg(pickerCls, S("alloc")), S("initWithDocumentTypes:inMode:"), types2, (UIntPtr)1);   // 1 = UIDocumentPickerModeOpen
+			}
+			else if (utType != IntPtr.Zero)      // iOS 14+: open content type "public.folder"
 			{
 				IntPtr folder = Msg(utType, S("typeWithIdentifier:"), Str("public.folder"));
 				IntPtr types = Msg(objc_getClass("NSArray"), S("arrayWithObject:"), folder);
@@ -72,9 +134,21 @@ public static class Wa2FolderAccess
 				picker = MsgInit2(Msg(pickerCls, S("alloc")), S("initWithDocumentTypes:inMode:"), types, UIntPtr.Zero);
 			}
 			Msg(picker, S("setDelegate:"), _delegate);
+			_picker = picker;
+			if (variant == "1") { MsgSetByte(picker, S("setAllowsMultipleSelection:"), 0); MsgSetByte(picker, S("setShouldShowFileExtensions:"), 1); }
+			if (variant == "3" || variant == "4") Msg(picker, S("setModalPresentationStyle:"), (IntPtr)0);   // fullScreen
 			IntPtr top = TopViewController();
 			if (top == IntPtr.Zero) { e?.BootLog("SyncFolder: no view controller to show the picker"); return; }
-			Msg(top, S("presentViewController:animated:completion:"), picker, 1, IntPtr.Zero);
+			Dbg($"picker={CN(picker)} delegateReadback={Msg(picker, S("delegate")) == _delegate} top={CN(top)}");
+			PickerUp = true;
+			if (GodotObject.IsInstanceValid(Wa2PickProbe.Inst) == false) { Wa2PickProbe.Inst = new Wa2PickProbe { Name = "Wa2PickProbe" }; ((SceneTree)Godot.Engine.GetMainLoop()).Root.AddChild(Wa2PickProbe.Inst); }
+			Msg(top, S("presentViewController:animated:completion:"), picker, (byte)(variant == "4" ? 0 : 1), IntPtr.Zero);
+			Dbg("presented, call returned");
+			foreach (double t in new[] { 0.5, 2.0, 5.0 })
+			{
+				string tag = "t+" + t + "s";
+				((SceneTree)Godot.Engine.GetMainLoop()).CreateTimer(t).Timeout += () => DumpState(tag);
+			}
 		}
 		catch (Exception ex) { e?.BootLog("SyncFolder: picker failed: " + ex.Message); }
 	}
@@ -103,7 +177,10 @@ public static class Wa2FolderAccess
 			cls = objc_allocateClassPair(objc_getClass("NSObject"), "Wa2FolderPickerDelegate", UIntPtr.Zero);
 			class_addMethod(cls, S("documentPicker:didPickDocumentsAtURLs:"), (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr, void>)&DidPick, "v@:@@");
 			class_addMethod(cls, S("documentPickerWasCancelled:"), (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, void>)&Cancelled, "v@:@");
+			class_addMethod(cls, S("documentPicker:didPickDocumentAtURL:"), (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, IntPtr, void>)&DidPickOne, "v@:@@");   // [DEBUG-pick]
+			class_addMethod(cls, S("respondsToSelector:"), (IntPtr)(delegate* unmanaged<IntPtr, IntPtr, IntPtr, byte>)&RespondsTo, "B@::");   // [DEBUG-pick]
 			IntPtr proto = objc_getProtocol("UIDocumentPickerDelegate");
+			Dbg($"delegate class made, protocol found={proto != IntPtr.Zero}");
 			if (proto != IntPtr.Zero) class_addProtocol(cls, proto);
 			objc_registerClassPair(cls);
 		}
@@ -112,12 +189,39 @@ public static class Wa2FolderAccess
 	}
 
 	[UnmanagedCallersOnly]
-	private static void Cancelled(IntPtr self, IntPtr sel, IntPtr picker) { }
+	private static void Cancelled(IntPtr self, IntPtr sel, IntPtr picker) { PickerUp = false; Dbg("delegate: documentPickerWasCancelled called"); }
+
+	[UnmanagedCallersOnly]
+	private static void DidPickOne(IntPtr self, IntPtr sel, IntPtr picker, IntPtr url)   // [DEBUG-pick]
+	{
+		PickerUp = false; Dbg("delegate: LEGACY didPickDocumentAtURL called");
+		DidPickInner(Msg(objc_getClass("NSArray"), S("arrayWithObject:"), url));
+	}
+
+	[UnmanagedCallersOnly]
+	private static unsafe byte RespondsTo(IntPtr self, IntPtr sel, IntPtr asked)   // [DEBUG-pick]
+	{
+		try
+		{
+			string n = Marshal.PtrToStringUTF8(sel_getName(asked));
+			if (_seenSel.Count < 80 && _seenSel.Add(n)) Dbg("UIKit asked respondsToSelector: " + n);
+			IntPtr imp = method_getImplementation(class_getInstanceMethod(objc_getClass("NSObject"), sel));
+			return ((delegate* unmanaged<IntPtr, IntPtr, IntPtr, byte>)imp)(self, sel, asked);
+		}
+		catch (Exception) { return 0; }
+	}
 
 	[UnmanagedCallersOnly]
 	private static void DidPick(IntPtr self, IntPtr sel, IntPtr picker, IntPtr urls)
 	{
+		PickerUp = false; Dbg("delegate: didPickDocumentsAtURLs called");
+		DidPickInner(urls);
+	}
+
+	private static void DidPickInner(IntPtr urls)
+	{
 		var e = Wa2EngineMain.Engine;
+		Dbg($"DidPick engineNull={e == null} urlsCount={Cnt(urls)}");
 		try
 		{
 			IntPtr url = Msg(urls, S("firstObject"));
