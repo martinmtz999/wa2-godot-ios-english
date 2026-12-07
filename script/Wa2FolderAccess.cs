@@ -42,6 +42,8 @@ public static class Wa2FolderAccess
 	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern byte MsgRs(IntPtr r, IntPtr s, IntPtr a);
 	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern void MsgSetByte(IntPtr r, IntPtr s, byte v);
 	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern double MsgDouble(IntPtr r, IntPtr s);
+	[DllImport("/usr/lib/libSystem.B.dylib")] private static extern IntPtr dlsym(IntPtr h, string name);
+	private static bool _probeOnly;
 	public static bool PickerUp;
 	private static IntPtr _picker;
 	private static readonly System.Collections.Generic.HashSet<string> _seenSel = new();
@@ -125,7 +127,19 @@ public static class Wa2FolderAccess
 			else if (utType != IntPtr.Zero)      // iOS 14+: open content type "public.folder"
 			{
 				IntPtr folder = Msg(utType, S("typeWithIdentifier:"), Str("public.folder"));
-				IntPtr types = Msg(objc_getClass("NSArray"), S("arrayWithObject:"), folder);
+				IntPtr item = Msg(utType, S("typeWithIdentifier:"), Str("public.item"));
+				if (variant == "5")   // Apple's own UTTypeFolder constant
+				{
+					IntPtr lib = dlopen("/System/Library/Frameworks/UniformTypeIdentifiers.framework/UniformTypeIdentifiers", 2);
+					IntPtr sym = dlsym(lib, "UTTypeFolder");
+					if (sym != IntPtr.Zero) folder = Marshal.ReadIntPtr(sym);
+					Dbg("UTTypeFolder symbol=" + (sym != IntPtr.Zero));
+				}
+				IntPtr types = (variant == "7") ? Msg(objc_getClass("NSArray"), S("arrayWithObject:"), item)
+					: (variant == "8") ? Msg(Msg(objc_getClass("NSArray"), S("arrayWithObject:"), folder), S("arrayByAddingObject:"), item)
+					: Msg(objc_getClass("NSArray"), S("arrayWithObject:"), folder);
+				_probeOnly = variant == "7" || variant == "8";
+				Dbg($"types: folderClass={CN(folder)} folderId={FromStr(Msg(folder, S("identifier")))} typesDesc={FromStr(Msg(types, S("description"))).Replace('\n', ' ')}");
 				picker = Msg(Msg(pickerCls, S("alloc")), S("initForOpeningContentTypes:"), types);
 			}
 			else                            // iOS 13: the older initialiser, mode 0 = open
@@ -221,7 +235,8 @@ public static class Wa2FolderAccess
 	private static void DidPickInner(IntPtr urls)
 	{
 		var e = Wa2EngineMain.Engine;
-		Dbg($"DidPick engineNull={e == null} urlsCount={Cnt(urls)}");
+		Dbg($"DidPick engineNull={e == null} urlsCount={Cnt(urls)} first={FromStr(Msg(Msg(urls, S("firstObject")), S("path")))}");
+		if (_probeOnly) return;
 		try
 		{
 			IntPtr url = Msg(urls, S("firstObject"));
