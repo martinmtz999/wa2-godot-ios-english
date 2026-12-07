@@ -44,7 +44,6 @@ public partial class Wa2Gamepad : Node
 	private static Wa2EngineMain E => Wa2EngineMain.Engine;
 	private bool _active;                       // the last input was a controller
 	private BaseButton _focus;
-	private FocusRing _ring;
 	private Control _scope;                     // menu the focus belongs to
 	private readonly HashSet<(int, JoyAxis)> _heldTriggers = new();
 	private readonly HashSet<Pad> _down = new();
@@ -367,25 +366,73 @@ public partial class Wa2Gamepad : Node
 		else if (_focus != null) { Highlight(null); _scope = null; }
 	}
 
+	private BaseButton _litBtn;                 // the one item that is lit
+	private Color _litMod;                       // its modulate before it was lit
+	private Texture2D _litTex;                   // its normal texture before the hover texture was put in
+	private readonly List<(SelectMessage b, Color m)> _dimmed = new();
+
+	private void Unlight()
+	{
+		if (GodotObject.IsInstanceValid(_litBtn))
+		{
+			_litBtn.Modulate = _litMod;
+			if (_litTex != null && _litBtn is TextureButton tb) tb.TextureNormal = _litTex;
+		}
+		_litBtn = null; _litTex = null;
+		foreach (var (d, m) in _dimmed) if (GodotObject.IsInstanceValid(d)) d.Modulate = m;
+		_dimmed.Clear();
+		if (GodotObject.IsInstanceValid(_glow)) _glow.Detach();
+	}
+
+	// The selected item is lit the way the game lights a hovered one: its hover texture when it has
+	// one, plus a brighter modulate and a soft glow; a selected choice gets brighter and the other
+	// choices dim. Nothing moves or resizes.
 	private void Highlight(BaseButton b)
 	{
-		bool ringOk = GodotObject.IsInstanceValid(_ring);   // freed with its button when a menu rebuilds
-		if (b == null || !GodotObject.IsInstanceValid(b)) { if (ringOk) _ring.Detach(); _focus = null; return; }
-		_focus = b;
-		if (!ringOk) _ring = new FocusRing();
-		_ring.AttachTo(b, E.UiMgr.TitleMenu != null && E.UiMgr.TitleMenu.IsAncestorOf(b));
+		bool valid = b != null && GodotObject.IsInstanceValid(b);
+		if (valid && b == _litBtn) { _focus = b; return; }
+		Unlight();
+		if (!valid) { _focus = null; return; }
+		_focus = b; _litBtn = b; _litMod = b.Modulate;
+		if (b is SelectMessage)
+		{
+			b.Modulate = new Color(_litMod.R * 1.6f, _litMod.G * 1.6f, _litMod.B * 1.6f, _litMod.A);
+			foreach (var c in b.GetParent().GetChildren())
+				if (c is SelectMessage o && o != b && o.Visible)
+				{
+					_dimmed.Add((o, o.Modulate));
+					o.Modulate = new Color(o.Modulate.R * .7f, o.Modulate.G * .7f, o.Modulate.B * .7f, o.Modulate.A);
+				}
+			return;
+		}
+		if (b is TextureButton tb && tb.TextureHover != null && tb.TextureHover != tb.TextureNormal) { _litTex = tb.TextureNormal; tb.TextureNormal = tb.TextureHover; }
+		b.Modulate = new Color(_litMod.R * 1.35f, _litMod.G * 1.35f, _litMod.B * 1.35f, _litMod.A);
+		if (!GodotObject.IsInstanceValid(_glow)) _glow = new Glow();
+		_glow.AttachTo(b, E.UiMgr.TitleMenu != null && E.UiMgr.TitleMenu.IsAncestorOf(b));
 	}
-	/// <summary>True while the selection frame is drawn on the selected button (for tests).</summary>
-	public static bool RingOnFocus => Instance != null && GodotObject.IsInstanceValid(Instance._ring) &&
-		Instance._focus != null && Instance._ring.GetParent() == Instance._focus;
+	private Glow _glow;
+	/// <summary>True while the selected item is lit (for tests): brighter than it was, and a glow or a lit choice.</summary>
+	public static bool LitOnFocus => Instance != null && Instance._focus != null && Instance._focus == Instance._litBtn &&
+		Instance._litBtn.Modulate.R > Instance._litMod.R * 1.1f &&
+		(Instance._litBtn is SelectMessage || (GodotObject.IsInstanceValid(Instance._glow) && Instance._glow.GetParent() == Instance._litBtn));
 
-	// A bright frame drawn over the selected button. It is a child of the button, so it follows
-	// the button's position, scale and fade without any coordinate maths.
-	private partial class FocusRing : Control
+	// A soft additive glow over the selected button (no edges). It is a child of the button, so it
+	// follows the button's position, scale and fade without any coordinate maths.
+	private partial class Glow : Control
 	{
-		private double _t;
-		private bool _slim;   // title menu: its buttons overlap, so the frame is kept to the label row
-		public FocusRing() { MouseFilter = MouseFilterEnum.Ignore; ZIndex = 50; }
+		private static GradientTexture2D _tex;
+		private bool _slim;   // title menu: its buttons overlap, so the glow is kept to the label row
+		public Glow()
+		{
+			MouseFilter = MouseFilterEnum.Ignore; ZIndex = 50;
+			Material = new CanvasItemMaterial { BlendMode = CanvasItemMaterial.BlendModeEnum.Add };
+			_tex ??= new GradientTexture2D
+			{
+				Width = 256, Height = 128, Fill = GradientTexture2D.FillEnum.Radial,
+				FillFrom = new Vector2(.5f, .5f), FillTo = new Vector2(1f, .5f),
+				Gradient = new Gradient { Offsets = new[] { 0f, .55f, 1f }, Colors = new[] { new Color(.55f, .92f, 1f, .62f), new Color(.35f, .78f, 1f, .30f), new Color(.2f, .6f, .9f, 0f) } },
+			};
+		}
 		public void AttachTo(Control c, bool slim = false)
 		{
 			_slim = slim;
@@ -395,14 +442,11 @@ public partial class Wa2Gamepad : Node
 			SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
 		}
 		public void Detach() { if (IsInsideTree() || GetParent() != null) GetParent()?.RemoveChild(this); }
-		public override void _Process(double delta) { _t += delta; QueueRedraw(); }
 		public override void _Draw()
 		{
-			float pulse = .75f + .25f * Mathf.Sin((float)_t * 6f);
-			var r = new Rect2(Vector2.Zero, Size).Grow(3);
-			if (_slim && Size.Y > 28) r = new Rect2(0, (Size.Y - 28) / 2f, Size.X, 28).Grow(3);
-			DrawRect(r.Grow(2), new Color(.02f, .10f, .15f, .9f), false, 6);
-			DrawRect(r, new Color(.2f, .85f, 1f, pulse), false, 3);
+			var r = new Rect2(Vector2.Zero, Size).Grow(6);
+			if (_slim && Size.Y > 28) r = new Rect2(0, (Size.Y - 28) / 2f, Size.X, 28).Grow(6);
+			DrawTextureRect(_tex, r, false);
 		}
 	}
 }

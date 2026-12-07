@@ -134,7 +134,7 @@ public partial class Wa2GamepadTest : Node
 		Check("Start opens Options", opts, $"top={Top?.Name}");
 		bool focus = await Until(() => Wa2Gamepad.Focused != null, 4);
 		Check("Options: a button has controller focus", focus);
-		Check("Options: the selection frame is drawn on it", Wa2Gamepad.RingOnFocus);
+		Check("Options: the selected item is lit (brighter, with a glow)", Wa2Gamepad.LitOnFocus);
 		var first = Wa2Gamepad.Focused;
 		if (ShotDir != null) for (int k = 0; k < int.Parse(System.Environment.GetEnvironmentVariable("WA2_OPT_DOWNS") ?? "2"); k++) await Tap(JoyButton.DpadDown);   // shots: put the frame on a setting, not the page tab
 		await Shot("07-options");
@@ -184,6 +184,7 @@ public partial class Wa2GamepadTest : Node
 		{
 			await Sleep(0.6);
 			await Tap(JoyButton.DpadDown);
+			Check("choices: the selected one is lit and the other is dimmed", Wa2Gamepad.LitOnFocus && Wa2Gamepad.Focused == box.GetChild(1) && ((SelectMessage)box.GetChild(0)).Modulate.R < 0.9f, $"lit={Wa2Gamepad.LitOnFocus} first={((SelectMessage)box.GetChild(0)).Modulate.R}");
 			await Shot("04-choice");
 			await Tap(JoyButton.A);
 			Check("D-pad Down + A picks the 2nd choice", await Until(() => picked == 1, 3), $"picked={picked}");
