@@ -57,6 +57,7 @@ public partial class Wa2PcSync : Node
 			if (folder == "" && !http && !hasBookmark) { e.BootLog("PcSync: off (pcsync.cfg unreadable)"); return; }
 			var s = new Wa2PcSync { _e = e, _folder = folder, Name = "Wa2PcSync" };
 				if (cfg != null && cfg.ContainsKey("device")) s._device = CleanName(cfg["device"].AsString());
+				s._claimLegacy = cfg != null && cfg.ContainsKey("claim_legacy_phone_files") && cfg["claim_legacy_phone_files"].AsBool();
 			if (http)
 			{
 				s._url = cfg["url"].AsString().TrimEnd('/'); s._key = cfg["key"].AsString();
@@ -75,6 +76,7 @@ public partial class Wa2PcSync : Node
 	// else the name kept in pcsync-device.txt; else made once: the computer name (Windows build) or the model (iPhone)
 	// plus 4 hex digits, so two copies never share a spot.
 	private string _device = "";
+	private bool _claimLegacy;         // pcsync.cfg "claim_legacy_phone_files": a desktop copy may take over from-phone/ (tests); the iPhone always may
 	private static string CleanName(string n)
 	{
 		var sb = new System.Text.StringBuilder();
@@ -223,6 +225,7 @@ public partial class Wa2PcSync : Node
 			if (had) return;
 			string ports = _root.PathJoin("ports");
 			foreach (string d in DirAccess.GetDirectoriesAt(ports)) if (d != _s.Device()) return;
+			if (!OS.HasFeature("ios") && !_s._claimLegacy) return;     // the old from-phone/ files are the iPhone's: a Windows port never takes them
 			string lf = _root.PathJoin("from-phone");
 			if (DirAccess.DirExistsAbsolute(lf))
 				foreach (string f in DirAccess.GetFilesAt(lf))
