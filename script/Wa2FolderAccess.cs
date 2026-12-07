@@ -43,6 +43,7 @@ public static class Wa2FolderAccess
 	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern void MsgSetByte(IntPtr r, IntPtr s, byte v);
 	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern double MsgDouble(IntPtr r, IntPtr s);
 	[DllImport("/usr/lib/libSystem.B.dylib")] private static extern IntPtr dlsym(IntPtr h, string name);
+	[DllImport(Objc, EntryPoint = "objc_msgSend")] private static extern IntPtr MsgInitCopy(IntPtr r, IntPtr s, IntPtr a, byte b);
 	private static bool _probeOnly;
 	public static bool PickerUp;
 	private static IntPtr _picker;
@@ -135,12 +136,15 @@ public static class Wa2FolderAccess
 					if (sym != IntPtr.Zero) folder = Marshal.ReadIntPtr(sym);
 					Dbg("UTTypeFolder symbol=" + (sym != IntPtr.Zero));
 				}
-				IntPtr types = (variant == "7") ? Msg(objc_getClass("NSArray"), S("arrayWithObject:"), item)
+				IntPtr types = (variant == "7" || variant == "9") ? Msg(objc_getClass("NSArray"), S("arrayWithObject:"), item)
 					: (variant == "8") ? Msg(Msg(objc_getClass("NSArray"), S("arrayWithObject:"), folder), S("arrayByAddingObject:"), item)
 					: Msg(objc_getClass("NSArray"), S("arrayWithObject:"), folder);
-				_probeOnly = variant == "7" || variant == "8";
+				_probeOnly = variant == "7" || variant == "8" || variant == "9" || variant == "10";
 				Dbg($"types: folderClass={CN(folder)} folderId={FromStr(Msg(folder, S("identifier")))} typesDesc={FromStr(Msg(types, S("description"))).Replace('\n', ' ')}");
-				picker = Msg(Msg(pickerCls, S("alloc")), S("initForOpeningContentTypes:"), types);
+				if (variant == "9" || variant == "10")   // diagnostic: copy mode (no in-place access needed)
+					picker = MsgInitCopy(Msg(pickerCls, S("alloc")), S("initForOpeningContentTypes:asCopy:"), types, 1);
+				else
+					picker = Msg(Msg(pickerCls, S("alloc")), S("initForOpeningContentTypes:"), types);
 			}
 			else                            // iOS 13: the older initialiser, mode 0 = open
 			{
@@ -236,7 +240,24 @@ public static class Wa2FolderAccess
 	{
 		var e = Wa2EngineMain.Engine;
 		Dbg($"DidPick engineNull={e == null} urlsCount={Cnt(urls)} first={FromStr(Msg(Msg(urls, S("firstObject")), S("path")))}");
-		if (_probeOnly) return;
+		if (_probeOnly)
+		{
+			try
+			{
+				for (int i = 0; i < Cnt(urls) && i < 5; i++)
+				{
+					IntPtr u = Msg(urls, S("objectAtIndex:"), (IntPtr)i);
+					string p = FromStr(Msg(u, S("path")));
+					bool isDir = DirAccess.DirExistsAbsolute(p);
+					string detail;
+					if (isDir) { using var d = DirAccess.Open(p); detail = d == null ? "dir not openable" : "dir entries=" + d.GetFiles().Length + " files, " + d.GetDirectories().Length + " dirs"; }
+					else { using var f = FileAccess.Open(p, FileAccess.ModeFlags.Read); detail = f == null ? "file NOT readable err=" + FileAccess.GetOpenError() : "file readable, bytes=" + f.GetLength(); }
+					Dbg($"probe url[{i}] {p} => {detail}");
+				}
+			}
+			catch (Exception ex) { Dbg("probe failed " + ex.Message); }
+			return;
+		}
 		try
 		{
 			IntPtr url = Msg(urls, S("firstObject"));
