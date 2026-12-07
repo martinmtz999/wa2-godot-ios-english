@@ -314,6 +314,11 @@ public partial class Wa2EngineMain : Control
 			if (i < SelectItems.Count)
 			{
 
+				// English letters are half-width: shrink a long choice until it ends before the snowflake ornament
+				int fs = 28;
+				if (EnglishPatch) while (fs > 18 && SelectItems[i].Text.Length * fs / 2 > 520) fs -= 2;
+				btn.TextLabel.FontSize = fs;
+				btn.TextLabel.Position = new Vector2(118, 18 + (28 - fs) / 2);
 				btn.TextLabel.SetText(SelectItems[i].Text);
 				if ((ReadSysFlag(SelectIdx) & (1 << i)) > 0)
 				{
