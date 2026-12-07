@@ -86,7 +86,7 @@ public partial class Wa2UiMgr : Control
 			Control ui = UiQueue.Pop();
 			ui.Hide();
 			if (_hidAdv.Remove(ui)) AdvMain.Show();
-			if (ui == LoadSaveMenu && _engine.State == Wa2EngineMain.GameState.TITLE) TitleMenu.MenuBttons.Show();
+			if ((ui == LoadSaveMenu || ui == OptionsMenu) && _engine.State == Wa2EngineMain.GameState.TITLE) TitleMenu.MenuBttons.Show();
 		}
 	}
 	// The "?" button: Options opened on OPTION 4 (phone settings).
@@ -102,6 +102,7 @@ public partial class Wa2UiMgr : Control
 	public void OpenOptionsMenu()
 	{
 		HideAdvFor(OptionsMenu);
+		if (_engine.State == Wa2EngineMain.GameState.TITLE) TitleMenu.MenuBttons.Hide();   // the pages are see-through: no title labels behind them
 		OptionsMenu.Open();
 		UiQueue.Push(OptionsMenu);
 	}
@@ -113,6 +114,7 @@ public partial class Wa2UiMgr : Control
 	public void OpenSaveMenu()
 	{
 		HideAdvFor(LoadSaveMenu);
+		if (_engine.State == Wa2EngineMain.GameState.TITLE) TitleMenu.MenuBttons.Hide();   // the slot panels are see-through: no title labels behind them
 		LoadSaveMenu.Open(DataMode.Save);
 		UiQueue.Push(LoadSaveMenu);
 	}
