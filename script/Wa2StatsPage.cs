@@ -5,7 +5,7 @@ using System;
 // boxes READING / CHAPTERS / VNDB, rows with the dotted leaders). tools/make-stats-ui.py bakes the page
 // (stats_page.png, same layout as phone_opt.png: rows 38 px apart, first row 32 px below the box top,
 // values in the button column from x 456, 511 px wide; the account row has two 256 px cells). The values
-// are game lettering over the empty cells; a chapter's progress is the lit cell cut to its percentage.
+// are game lettering over the empty cells; a finished chapter's cell is lit.
 public static class Wa2StatsPage
 {
 	public static int PageIndex = -1;
@@ -54,17 +54,16 @@ public static class Wa2StatsPage
 		for (int i = 0; i < Wa2Stats.Keys.Length; i++)
 		{
 			int cy = 174 + i * 38;
-			var (text, fill) = Wa2Stats.ChapterRow(i);
-			if (fill > 0)
+			string text = Wa2Stats.ChapterRow(i);
+			if (text == "Finished")          // a finished chapter's cell is lit, like a chosen Options button
 			{
 				_values.AddChild(new TextureRect
 				{
-					Name = "Bar" + i, MouseFilter = Control.MouseFilterEnum.Ignore, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
-					Position = new Vector2(X, cy - 19), Size = new Vector2(W * fill / 100, 38),
-					Texture = new AtlasTexture { Atlas = Wa2StatsUi.Tex("stats_page_on.png"), Region = new Rect2(X, cy - 19, W * fill / 100, 38) },
+					Name = "Lit" + i, MouseFilter = Control.MouseFilterEnum.Ignore, ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+					Position = new Vector2(X, cy - 19), Size = new Vector2(W, 38),
+					Texture = new AtlasTexture { Atlas = Wa2StatsUi.Tex("stats_page_on.png"), Region = new Rect2(X, cy - 19, W, 38) },
 				});
-			}
-			Value(Wa2Stats.Names[i], text, cx, cy);
+			}			Value(Wa2Stats.Names[i], text, cx, cy);
 		}
 		bool linked = Wa2Vndb.Linked;
 		string who = Wa2StatsUi.Ascii(Wa2Vndb.UserName);

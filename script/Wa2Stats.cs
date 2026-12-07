@@ -3,16 +3,13 @@ using System;
 using System.Collections.Generic;
 
 // Reading stats, kept local in user://stats.json (the phone's own folder, never in the sync folder):
-// time read, last opened, lines read and chapter progress for the Introductory Chapter, the Closing
+// time read, last opened, lines read and each chapter's state (not started / reading / finished) for the Introductory Chapter, the Closing
 // Chapter and the Coda. Shown in the Stats panel (Options -> OPTION 4 -> Stats / VNDB).
 //
 // Hooks (all cheap, none can fail the game): InitGame -> Init, _Process in the story -> Tick,
 // SetScriptIdx -> OnScene, a new line shown -> OnLine, the script's GoTitle -> OnScriptEnd, app
 // pause / quit -> Flush. Replays from the Special menu and the Demo are not counted.
 //
-// Progress is "scenes seen / scenes in the chapter", read from the game's own read marks in sys.sav
-// (512 bytes per scene, set when a line was shown): the Closing Chapter and the Coda have routes, so
-// one playthrough never sees every scene; a finished chapter shows "done" instead.
 public static class Wa2Stats
 {
 	public static readonly string[] Keys = { "ic", "cc", "coda" };
@@ -161,28 +158,7 @@ public static class Wa2Stats
 		return m < 60 ? $"{m} m" : $"{m / 60} h {m % 60} m";
 	}
 
-	// Scenes of the chapter with at least one read line, and how many scenes it has.
-	private static void Progress(string key, out int seen, out int total)
-	{
-		seen = 0; total = 0;
-		string[] list = Wa2Def.ScriptList;
-		for (int i = 0; i < list.Length; i++)
-		{
-			if (ChapterOf(list[i]) != key) continue;
-			total++;
-			if (_e?.SysSav == null) continue;
-			_e.SysSav.Seek((ulong)i * 512);
-			foreach (byte b in _e.SysSav.GetBuffer(512)) if (b != 0) { seen++; break; }
-		}
-	}
-
-	private static int Percent(string key)
-	{
-		Progress(key, out int seen, out int total);
-		return total == 0 ? 0 : seen * 100 / total;
-	}
-
-	// "Read 12 h 40 m · last opened Dec 6 · Introductory Chapter done · Closing Chapter 35%"
+	// "Read 12 h 40 m · last opened Dec 6 · Introductory Chapter done · Closing Chapter reading"
 	public static string Summary()
 	{
 		var parts = new List<string> { "Read " + FormatTime(_seconds) };
@@ -191,27 +167,24 @@ public static class Wa2Stats
 		{
 			var c = _chaps.GetValueOrDefault(Keys[i]);
 			if (c == null) continue;
-			if (c.Finished != "") parts.Add(Names[i] + " done");
-			else if (c.Started != "") parts.Add($"{Names[i]} {Percent(Keys[i])}%");
+			if (c.Finished != "") parts.Add(Names[i] + " finished");
+			else if (c.Started != "") parts.Add(Names[i] + " reading");
 		}
 		return string.Join(" · ", parts);
 	}
 
-	// Stats page rows: one value per row; chapters give text plus a 0-100 bar fill (-1 = no bar).
+	// Stats page rows: one value per row; chapters give their state only.
 	public static string TimeText => FormatTime(_seconds);
 	public static string LastOpenedText => ShortDate(Previous());
 	public static string LinesText
 	{
 		get { int n = 0; foreach (var c in _chaps.Values) n += c.Lines; return n.ToString("N0"); }
 	}
-	public static (string text, int fill) ChapterRow(int i)
+	public static string ChapterRow(int i)
 	{
 		var c = _chaps.GetValueOrDefault(Keys[i]);
-		if (c == null || c.Started == "" && c.Finished == "") return ("Not started", -1);
-		string time = c.Seconds >= 60 ? ", " + FormatTime(c.Seconds) : "";
-		if (c.Finished != "") return ("Done" + (c.Finished == "earlier" ? "" : ", " + ShortDate(c.Finished)) + time, 100);
-		int p = Percent(Keys[i]);
-		return (p + "%" + time, p);
+		if (c == null || c.Started == "" && c.Finished == "") return "Not Started";
+		return c.Finished != "" ? "Finished" : "Reading";
 	}
 	// One line per fact for the panel.
 	public static List<string> PanelLines()
@@ -223,7 +196,7 @@ public static class Wa2Stats
 			if (c == null || c.Started == "" && c.Finished == "") continue;
 			string time = c.Seconds >= 60 ? "  (" + FormatTime(c.Seconds) + ")" : "";
 			if (c.Finished != "") l.Add($"{Names[i]}: done" + (c.Finished == "earlier" ? "" : " " + ShortDate(c.Finished)) + time);
-			else l.Add($"{Names[i]}: {Percent(Keys[i])}%" + time);
+			else l.Add($"{Names[i]}: reading" + time);
 		}
 		return l;
 	}
@@ -277,10 +250,9 @@ public static class Wa2Stats
 			foreach (var k in Keys)
 			{
 				var c = _chaps[k];
-				Progress(k, out int seen, out int total);
 				ch[k] = new Godot.Collections.Dictionary
 				{
-					{ "seconds", Math.Round(c.Seconds, 1) }, { "lines", c.Lines }, { "seen", seen }, { "total", total },
+					{ "seconds", Math.Round(c.Seconds, 1) }, { "lines", c.Lines },
 					{ "started", c.Started }, { "finished", c.Finished },
 				};
 			}
