@@ -56,6 +56,7 @@ public partial class Wa2PcSync : Node
 			bool http = cfg != null && cfg.ContainsKey("url") && cfg.ContainsKey("key");
 			if (folder == "" && !http && !hasBookmark) { e.BootLog("PcSync: off (pcsync.cfg unreadable)"); return; }
 			var s = new Wa2PcSync { _e = e, _folder = folder, Name = "Wa2PcSync" };
+				if (cfg != null && cfg.ContainsKey("device")) s._device = CleanName(cfg["device"].AsString());
 			if (http)
 			{
 				s._url = cfg["url"].AsString().TrimEnd('/'); s._key = cfg["key"].AsString();
@@ -68,6 +69,32 @@ public partial class Wa2PcSync : Node
 			e.BootLog("PcSync: on, " + (folder != "" ? "folder " + folder : hasBookmark ? "iCloud folder (picked)" : s._url));
 		}
 		catch (Exception ex) { e.BootLog("PcSync: off (" + ex.Message + ")"); }
+	}
+
+	// This copy of the game's name in a shared folder with several devices (ports/<name>/). pcsync.cfg "device" wins;
+	// else the name kept in pcsync-device.txt; else made once: the computer name (Windows build) or the model (iPhone)
+	// plus 4 hex digits, so two copies never share a spot.
+	private string _device = "";
+	private static string CleanName(string n)
+	{
+		var sb = new System.Text.StringBuilder();
+		foreach (char c in n.StripEdges()) sb.Append(char.IsAsciiLetterOrDigit(c) || c == '.' || c == '_' || c == '-' ? c : '_');
+		return sb.ToString().Trim('.');
+	}
+	private string Device()
+	{
+		if (_device != "") return _device;
+		string p = OS.GetUserDataDir().PathJoin("pcsync-device.txt");
+		string n = FileAccess.FileExists(p) ? CleanName(FileAccess.GetFileAsString(p)) : "";
+		if (n == "")
+		{
+			string host = OS.GetEnvironment("COMPUTERNAME");
+			if (host == "") host = OS.GetEnvironment("HOSTNAME");
+			if (host == "") host = OS.GetModelName();
+			n = CleanName(host == "" ? "device" : host) + "-" + (GD.Randi() % 0x10000).ToString("x4");
+			using (var f = FileAccess.Open(p, FileAccess.ModeFlags.Write)) f?.StoreString(n);
+		}
+		return _device = n;
 	}
 
 	// why: "start", "resume", "load", "timer". At most every 15 s, except the first run and the Load screen.
@@ -163,49 +190,159 @@ public partial class Wa2PcSync : Node
 		private string _root;
 		public FolderTransport(Wa2PcSync s, string fixedPath) { _s = s; _fixed = fixedPath; }
 		public bool Ready => true;                 // no connection to find: the 5-min progress push needs no Connect
+		// Layouts. Single-PC (today's): state.json, from-pc/, saves/, progress-pc.bin at the root; we write from-phone/ and
+		// progress-phone.bin. Every device (a pcs/ folder exists): each PC has pcs/<name>/ with the same files
+		// (progress.bin), each copy of the game (this one included) has ports/<name>/ with from-port/, progress.bin
+		// and unreadable.json. We read every spot (pcs/*, plus the root while it has files) and per slot take the
+		// PC copy with the newest date; the PCs settle the rest (wa2sync.py, "Every device").
+		private bool _ensured;
+		private readonly Dictionary<string, string> _srcOfSlot = new();    // slot -> the spot (dir) its chosen PC copy is in
+		private bool NewLayout => DirAccess.DirExistsAbsolute(_root.PathJoin("pcs"));
+		private string PortDir => _root.PathJoin("ports").PathJoin(_s.Device());
+		private string OutDir => NewLayout ? PortDir.PathJoin("from-port") : _root.PathJoin("from-phone");
+		private List<string> Spots()
+		{
+			var l = new List<string>();
+			if (NewLayout)
+			{
+				var ds = new List<string>(DirAccess.GetDirectoriesAt(_root.PathJoin("pcs")));
+				ds.Sort(string.CompareOrdinal);
+				foreach (string d in ds) l.Add(_root.PathJoin("pcs").PathJoin(d));
+			}
+			l.Add(_root);
+			return l;
+		}
+		// first run in the every-device layout: our spot is made; the first copy of the game here also takes over
+		// the single-PC files of the phone (from-phone/, progress-phone.bin) by renaming them (no duplicates)
+		private void EnsurePort()
+		{
+			if (!NewLayout) return;
+			string mine = PortDir;
+			bool had = DirAccess.DirExistsAbsolute(mine);
+			DirAccess.MakeDirRecursiveAbsolute(mine.PathJoin("from-port"));
+			if (had) return;
+			string ports = _root.PathJoin("ports");
+			foreach (string d in DirAccess.GetDirectoriesAt(ports)) if (d != _s.Device()) return;
+			string lf = _root.PathJoin("from-phone");
+			if (DirAccess.DirExistsAbsolute(lf))
+				foreach (string f in DirAccess.GetFilesAt(lf))
+				{
+					bool save = f.StartsWith("save_") && f.EndsWith(".sav") && f.Length <= 11 && !f.Contains(' ');
+					if (save) DirAccess.RenameAbsolute(lf.PathJoin(f), mine.PathJoin("from-port").PathJoin(f));
+					else if (f == "unreadable.json") DirAccess.RenameAbsolute(lf.PathJoin(f), mine.PathJoin(f));
+				}
+			string pp = _root.PathJoin("progress-phone.bin");
+			if (FileAccess.FileExists(pp)) DirAccess.RenameAbsolute(pp, mine.PathJoin("progress.bin"));
+		}
 		private bool Open()
 		{
 			_root ??= _fixed ?? Wa2FolderAccess.Begin();
-			if (_root != null && DirAccess.DirExistsAbsolute(_root)) return true;
+			if (_root != null && DirAccess.DirExistsAbsolute(_root))
+			{
+				if (!_ensured) { _ensured = true; EnsurePort(); }
+				return true;
+			}
 			_root = null;
 			return false;
 		}
 		public async Task<(Godot.Collections.Dictionary, string)> Connect()
 		{
 			if (!Open()) return (null, "sync folder not available (iCloud Drive off, or pick the folder again)");
-			byte[] body = await ReadFile(_root.PathJoin("state.json"));
-			if (body == null) return (null, "sync folder has no state.json yet (the PC has not written it)");
-			var st = State(body);
-			return st == null ? (null, "sync folder: state.json unreadable") : (st, null);
+			var states = new List<(string spot, Godot.Collections.Dictionary st)>();
+			foreach (string spot in Spots())
+			{
+				byte[] body = await ReadFile(spot.PathJoin("state.json"));
+				var st = body == null ? null : State(body);
+				if (st != null) states.Add((spot, st));
+			}
+			if (states.Count == 0) return (null, "sync folder has no state.json yet (the PC has not written it)");
+			_srcOfSlot.Clear();
+			if (states.Count == 1)
+			{
+				if (states[0].st.ContainsKey("pc_saves")) foreach (var k in states[0].st["pc_saves"].AsGodotDictionary().Keys) _srcOfSlot[k.AsString()] = states[0].spot;
+				return (states[0].st, null);
+			}
+			var merged = new Godot.Collections.Dictionary { ["version"] = 1, ["slots"] = new Godot.Collections.Dictionary(), ["known"] = new Godot.Collections.Dictionary() };
+			var mslots = merged["slots"].AsGodotDictionary();
+			var mknown = merged["known"].AsGodotDictionary();
+			var mpcs = new Godot.Collections.Dictionary();
+			foreach (var (spot, st) in states)
+			{
+				foreach (var k in st["slots"].AsGodotDictionary().Keys) if (!mslots.ContainsKey(k)) mslots[k] = st["slots"].AsGodotDictionary()[k];
+				foreach (var k in st["known"].AsGodotDictionary().Keys) mknown[k] = st["known"].AsGodotDictionary()[k];
+				if (!st.ContainsKey("pcformat") || !st.ContainsKey("pc_saves")) continue;
+				merged["pcformat"] = 1;
+				var pcs = st["pc_saves"].AsGodotDictionary();
+				foreach (var k in pcs.Keys)
+				{
+					string slot = k.AsString();
+					var e = pcs[k].AsGodotDictionary();
+					if (mpcs.ContainsKey(k))
+					{
+						var o = mpcs[k].AsGodotDictionary();
+						int c = string.CompareOrdinal(e["date"].AsString(), o["date"].AsString());
+						if (c < 0 || (c == 0 && string.CompareOrdinal(e["sha"].AsString(), o["sha"].AsString()) <= 0)) continue;   // the newest date wins, a tie the larger SHA (as wa2sync does)
+					}
+					mpcs[k] = e; _srcOfSlot[slot] = spot;
+				}
+			}
+			merged["pc_saves"] = mpcs;
+			return (merged, null);
 		}
 		public async Task<(bool, string, byte[])> Exchange(byte[] phoneSparse)
 		{
 			if (!Open()) return (false, "sync folder not available", Array.Empty<byte>());
-			string mine = _root.PathJoin("progress-phone.bin");
+			string mine = NewLayout ? PortDir.PathJoin("progress.bin") : _root.PathJoin("progress-phone.bin");
 			byte[] had = FileAccess.FileExists(mine) ? FileAccess.GetFileAsBytes(mine) : null;
 			// rewrite only when it differs (every rewrite is an iCloud upload)
 			if ((had == null || Sha(had) != Sha(phoneSparse)) && !WriteFile(mine, phoneSparse))
-				return (false, "cannot write progress-phone.bin", Array.Empty<byte>());
-			return (true, null, await ReadFile(_root.PathJoin("progress-pc.bin")) ?? new byte[4]);
+				return (false, "cannot write our progress file", Array.Empty<byte>());
+			var found = new List<byte[]>();
+			foreach (string spot in Spots())
+			{
+				byte[] b = await ReadFile(spot.PathJoin(spot == _root ? "progress-pc.bin" : "progress.bin"));
+				if (b != null) found.Add(b);
+			}
+			if (found.Count == 0) return (true, null, new byte[4]);
+			if (found.Count == 1) return (true, null, found[0]);
+			var full = new byte[SysSize];
+			foreach (byte[] sp in found)
+			{
+				int n = sp.Length >= 4 ? BitConverter.ToInt32(sp, 0) : 0, p = 4;
+				for (int i = 0; i < n && p + 4 + Chunk <= sp.Length; i++, p += 4 + Chunk)
+				{
+					int off = BitConverter.ToInt32(sp, p);
+					for (int j = 0; j < Chunk && off >= 0 && off + j < SysSize; j++) full[off + j] |= sp[p + 4 + j];
+				}
+			}
+			return (true, null, ToSparse(full));
 		}
 		public async Task<(bool, string, byte[])> GetSave(string slot, string portSha)
 		{
-			byte[] d = await ReadFile(_root.PathJoin("saves").PathJoin(portSha + ".sav"));
-			return d == null ? (false, "404", Array.Empty<byte>()) : (true, null, d);
+			foreach (string spot in Spots())
+			{
+				byte[] d = await ReadFile(spot.PathJoin("saves").PathJoin(portSha + ".sav"));
+				if (d != null) return (true, null, d);
+			}
+			return (false, "404", Array.Empty<byte>());
 		}
-		public async Task<byte[]> GetPcSave(string tag) => Open() ? await ReadFile(_root.PathJoin("from-pc").PathJoin($"save_{tag}.sav")) : null;
-		public bool HasPhoneSave(string tag) => Open() && FileAccess.FileExists(_root.PathJoin("from-phone").PathJoin($"save_{tag}.sav"));
+		public async Task<byte[]> GetPcSave(string tag)
+		{
+			if (!Open()) return null;
+			string spot = _srcOfSlot.TryGetValue(tag == "Q" ? "98" : tag, out var s) ? s : _root;
+			return await ReadFile(spot.PathJoin("from-pc").PathJoin($"save_{tag}.sav"));
+		}
+		public bool HasPhoneSave(string tag) => Open() && FileAccess.FileExists(OutDir.PathJoin($"save_{tag}.sav"));
 		public bool PutPhoneSave(string tag, byte[] data)
 		{
 			if (!Open()) return false;
-			string dir = _root.PathJoin("from-phone");
-			DirAccess.MakeDirRecursiveAbsolute(dir);
-			return WriteFile(dir.PathJoin($"save_{tag}.sav"), data);
+			DirAccess.MakeDirRecursiveAbsolute(OutDir);
+			return WriteFile(OutDir.PathJoin($"save_{tag}.sav"), data);
 		}
 		public bool PutUnreadable(string json)
 		{
 			if (!Open()) return false;
-			string dir = _root.PathJoin("from-phone");
+			string dir = NewLayout ? PortDir : _root.PathJoin("from-phone");
 			DirAccess.MakeDirRecursiveAbsolute(dir);
 			return WriteFile(dir.PathJoin("unreadable.json"), json.ToUtf8Buffer());
 		}
