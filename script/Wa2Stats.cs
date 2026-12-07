@@ -24,7 +24,7 @@ public static class Wa2Stats
 	private static string _path;
 	private static double _seconds, _sinceSave, _idle;
 	private static int _lastLine = -1;
-	private static string _lastOpened = "", _rate = "", _current;
+	private static string _lastOpened = "", _prevOpened = "", _rate = "", _rateChapter = "", _current;
 	private static bool _vndbStarted, _vndbFinished;
 	private static readonly Dictionary<string, Chap> _chaps = new();
 
@@ -45,6 +45,8 @@ public static class Wa2Stats
 	}
 
 	// VNDB rating prompt after the story's end: "" (nothing to ask), "pending", "voted" or "skipped".
+	// The chapter whose end raised the prompt ("Closing Chapter"), for the prompt's first line.
+	public static string RateChapter => _rateChapter != "" ? _rateChapter : Names[1];
 	public static string RateState => _rate;
 	public static void SetRateState(string s) { _rate = s; Save(); }
 
@@ -61,15 +63,21 @@ public static class Wa2Stats
 			if (e.SysSav != null && e.ReadSysFlag(0) == 1 && _chaps["ic"].Finished == "") _chaps["ic"].Finished = "earlier";
 		}
 		catch (Exception) { }
+		_prevOpened = _lastOpened;   // shown as "last opened": the visit before this one
 		_lastOpened = Today();
 		Save();
 		GD.Print("stats: " + Summary());
 	}
 
 	private static string Today() => Time.GetDateStringFromSystem();
+	private static string Previous() => _prevOpened != "" ? _prevOpened : Today();
+
+	// Unlink starts over: a later link sends Playing again.
+	public static void ResetVndb() { _vndbStarted = false; _vndbFinished = false; if (_rate == "pending") { _rate = ""; _rateChapter = ""; } Save(); }
 
 	private static bool Counting =>
-		_e != null && _e.State == Wa2EngineMain.GameState.GAME && _e.ReplayMode == 0 && !_e.DemoMode && _current != null;
+		_e != null && _e.State == Wa2EngineMain.GameState.GAME && _e.ReplayMode == 0 && !_e.DemoMode && _current != null
+		&& _e.UiMgr.UiQueue.Count > 0 && _e.UiMgr.UiQueue.Peek() == _e.UiMgr.AdvMain;   // not while a menu or the guide is open
 
 	// Called every frame while in the story.
 	public static void Tick(double delta)
@@ -90,6 +98,8 @@ public static class Wa2Stats
 		if (_e == null || _e.ReplayMode != 0 || _e.DemoMode) return;
 		string k = ChapterOf(script);
 		if (k == null && script != null && script.StartsWith("catch", StringComparison.OrdinalIgnoreCase)) return;   // inside a chapter
+		// Playing on into a later chapter means the earlier one ended (the Introductory Chapter does not always go through the title).
+		if (_current != null && k != null && Array.IndexOf(Keys, k) > Array.IndexOf(Keys, _current)) FinishChapter(_current);
 		_current = k;
 		if (k == null) return;
 		var c = _chaps[k];
@@ -118,14 +128,19 @@ public static class Wa2Stats
 	public static void OnScriptEnd()
 	{
 		if (_e == null || _e.ReplayMode != 0 || _e.DemoMode || _current == null) return;
-		var c = _chaps[_current];
+		FinishChapter(_current);
+	}
+
+	private static void FinishChapter(string key)
+	{
+		var c = _chaps[key];
 		if (c.Finished == "" || c.Finished == "earlier") c.Finished = Today();
 		// VNDB lists the whole game as one entry: it is Finished when the Closing Chapter (or the Coda) ends.
-		bool endsTheStory = _current == "cc" || _current == "coda";
+		bool endsTheStory = key == "cc" || key == "coda";
 		if (endsTheStory && Wa2Vndb.Linked && !_vndbFinished)
 		{
 			_vndbFinished = true;
-			if (_rate == "") _rate = "pending";
+			if (_rate == "") { _rate = "pending"; _rateChapter = Names[Array.IndexOf(Keys, key)]; }
 			Save();
 			Wa2Vndb.OnChapterFinished();
 		}
@@ -171,7 +186,7 @@ public static class Wa2Stats
 	public static string Summary()
 	{
 		var parts = new List<string> { "Read " + FormatTime(_seconds) };
-		if (_lastOpened != "") parts.Add("last opened " + ShortDate(_lastOpened));
+		if (_lastOpened != "") parts.Add("last opened " + ShortDate(Previous()));
 		for (int i = 0; i < Keys.Length; i++)
 		{
 			var c = _chaps.GetValueOrDefault(Keys[i]);
@@ -182,10 +197,26 @@ public static class Wa2Stats
 		return string.Join(" · ", parts);
 	}
 
+	// Stats page rows: one value per row; chapters give text plus a 0-100 bar fill (-1 = no bar).
+	public static string TimeText => FormatTime(_seconds);
+	public static string LastOpenedText => ShortDate(Previous());
+	public static string LinesText
+	{
+		get { int n = 0; foreach (var c in _chaps.Values) n += c.Lines; return n.ToString("N0"); }
+	}
+	public static (string text, int fill) ChapterRow(int i)
+	{
+		var c = _chaps.GetValueOrDefault(Keys[i]);
+		if (c == null || c.Started == "" && c.Finished == "") return ("Not started", -1);
+		string time = c.Seconds >= 60 ? ", " + FormatTime(c.Seconds) : "";
+		if (c.Finished != "") return ("Done" + (c.Finished == "earlier" ? "" : ", " + ShortDate(c.Finished)) + time, 100);
+		int p = Percent(Keys[i]);
+		return (p + "%" + time, p);
+	}
 	// One line per fact for the panel.
 	public static List<string> PanelLines()
 	{
-		var l = new List<string> { "Read " + FormatTime(_seconds), "Last opened " + (_lastOpened == "" ? "-" : ShortDate(_lastOpened)) };
+		var l = new List<string> { "Read " + FormatTime(_seconds), "Last opened " + ShortDate(Previous()) };
 		for (int i = 0; i < Keys.Length; i++)
 		{
 			var c = _chaps.GetValueOrDefault(Keys[i]);
@@ -217,6 +248,7 @@ public static class Wa2Stats
 			_seconds = d.ContainsKey("seconds") ? d["seconds"].AsDouble() : 0;
 			_lastOpened = d.ContainsKey("last_opened") ? d["last_opened"].AsString() : "";
 			_rate = d.ContainsKey("rate") ? d["rate"].AsString() : "";
+			_rateChapter = d.ContainsKey("rate_chapter") ? d["rate_chapter"].AsString() : "";
 			_vndbStarted = d.ContainsKey("vndb_started") && d["vndb_started"].AsBool();
 			_vndbFinished = d.ContainsKey("vndb_finished") && d["vndb_finished"].AsBool();
 			if (!d.ContainsKey("chapters")) return;
@@ -254,7 +286,7 @@ public static class Wa2Stats
 			}
 			var d = new Godot.Collections.Dictionary
 			{
-				{ "seconds", Math.Round(_seconds, 1) }, { "last_opened", _lastOpened }, { "rate", _rate },
+				{ "seconds", Math.Round(_seconds, 1) }, { "last_opened", _lastOpened }, { "rate", _rate }, { "rate_chapter", _rateChapter },
 				{ "vndb_started", _vndbStarted }, { "vndb_finished", _vndbFinished }, { "chapters", ch },
 			};
 			using var f = FileAccess.Open(_path + ".part", FileAccess.ModeFlags.Write);

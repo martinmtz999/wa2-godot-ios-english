@@ -144,6 +144,15 @@ public partial class LoadSaveMenu : BasePage
     }
   }
 
+  // One line of reading stats under the slots on the Load screen (Wa2Stats.Summary), in the Options buttons' small caps.
+  private Control _statsLine;
+  private void ShowStatsLine()
+  {
+    if (_statsLine != null && IsInstanceValid(_statsLine)) _statsLine.QueueFree();
+    if (Wa2StatsUi.Face == null) return;
+    _statsLine = Wa2StatsUi.Value(this, Wa2Stats.Summary(), new Vector2(128, 643), 1024);
+    _statsLine.Name = "StatsLine";
+  }
   public void Open(DataMode mode)
   {
     base.Open();
@@ -160,6 +169,7 @@ public partial class LoadSaveMenu : BasePage
     _newDataIdx = GetNewDataIdx();
     UpdatePage();
     if (_mode == DataMode.Load) Wa2PcSync.LoadScreenOpened();   // new PC saves, then the note
+    if (_mode == DataMode.Load) ShowStatsLine(); else if (_statsLine != null && IsInstanceValid(_statsLine)) _statsLine.Visible = false;
   }
 
   // Re-read the slots (Wa2PcSync after new PC saves arrived).

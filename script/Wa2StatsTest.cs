@@ -170,10 +170,12 @@ public partial class Wa2StatsTest : Node
 	}
 
 	private Wa2StatsPanel Panel() => E.GetChildren().OfType<Wa2StatsPanel>().FirstOrDefault();
-	private static void Press(Node panel, int index)
+	private static void Press(Node root, string name)
 	{
-		var b = panel.FindChildren("*", "Button", true, false).Cast<Button>().ToList();
-		b[index].EmitSignal(BaseButton.SignalName.Pressed);
+		var b = root.FindChild(name, true, false) as BaseButton;
+		if (b == null) { GD.Print("TEST: no button " + name); return; }
+		b.EmitSignal(BaseButton.SignalName.ButtonDown);
+		b.EmitSignal(BaseButton.SignalName.Pressed);
 	}
 
 	private async Task Shots()
@@ -184,26 +186,31 @@ public partial class Wa2StatsTest : Node
 		Say("state", E.State);
 		E.UiMgr.OpenPhoneOptions();
 		await Sleep(2);
-		Snap(dir, "01-options-page4-stats-button");
-		Wa2StatsPanel.Open();
+		Snap(dir, "01-options-page4-extras");
+		Wa2StatsPage.Open();
 		await Sleep(1.5);
-		Snap(dir, "02-stats-panel-not-linked");
-		Press(Panel(), 0);                                  // Link
+		Snap(dir, "02-stats-page-not-linked");
+		Press(E.UiMgr.OptionsMenu, "link");
 		await Sleep(1);
-		Snap(dir, "03-paste-box");
+		Snap(dir, "03a-paste-box-empty");
 		Panel().FindChildren("*", "LineEdit", true, false).Cast<LineEdit>().First().Text = GoodToken;
-		Press(Panel(), 1);                                  // OK
+		await Sleep(0.5);
+		Snap(dir, "03-paste-box");
+		Press(Panel(), "ok");
 		for (int i = 0; i < 100 && !Wa2Vndb.Linked; i++) await Sleep(0.1);
 		await Sleep(1);
-		Snap(dir, "04-linked-as");
-		Press(Panel(), 2);                                  // Close
-		await Sleep(0.5);
+		Snap(dir, "04-stats-page-linked");
 		E.Back();                                           // close Options
 		await Sleep(2);
-		// Rate prompt (title), as it appears after the Closing Chapter ends.
+		// Rate prompt (title), as it appears after a chapter ends.
 		Wa2Stats.SetRateState("pending");
 		Wa2StatsPanel.OpenRating();
 		await Sleep(1.5);
 		Snap(dir, "05-rate-prompt");
+		Press(Panel(), "notnow");
+		await Sleep(0.5);
+		E.UiMgr.OpenConfirm("Load this save?\nAre you sure?", "", true, () => { });    // the game's own Yes / No box, for the side-by-side
+		await Sleep(1.5);
+		Snap(dir, "07-reference-yes-no-box");
 	}
 }

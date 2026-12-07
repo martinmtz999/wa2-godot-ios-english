@@ -112,6 +112,7 @@ public partial class Wa2Vndb : Node
 		_queue.Clear();
 		if (FileAccess.FileExists(CfgPath)) DirAccess.RemoveAbsolute(CfgPath);
 		if (FileAccess.FileExists(QueuePath)) DirAccess.RemoveAbsolute(QueuePath);
+		Wa2Stats.ResetVndb();
 		GD.Print("vndb: unlinked");
 	}
 

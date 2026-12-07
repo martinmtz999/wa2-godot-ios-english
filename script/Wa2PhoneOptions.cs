@@ -12,6 +12,10 @@ public static class Wa2PhoneOptions
 {
 	private record Row(string Label, string[] Choices, Func<int> Get, Action<int> Set, string Details, bool Momentary = false);
 
+	// The art with the third "Stats / VNDB" choice (make-stats-ui.py); without it the page is the plain two-choice one.
+	private static bool StatsArt => ResourceLoader.Exists("res://assets/grp/phone_opt_s.png") && Wa2StatsUi.ArtReady;
+	private static string Art(string name) => "res://assets/grp/" + (StatsArt ? name.Replace("phone_opt", "phone_opt_s") : name);
+
 	private static List<(string title, Row[] rows)> Page() => new()
 	{
 		("Screen Setting", new[]
@@ -38,8 +42,12 @@ public static class Wa2PhoneOptions
 				"Hide the side buttons while reading; tap a side bar to show them."),
 			new Row("Haptics", new[] { "On", "Off" }, () => Wa2Phone.Haptics ? 0 : 1, k => Wa2Phone.SetHaptics(k == 0),
 				"Light taps on button presses and a few dramatic moments."),
-			new Row("Guide / Sync", new[] { "Gestures", "Sync Folder" }, () => -1, k => { if (k == 0) Wa2Phone.OpenGuide(Wa2EngineMain.Engine); else Wa2FolderAccess.Pick(); },
-				"Gestures: the touch guide. Sync Folder: pick iCloud Drive/WA2 Sync (saves from the PC).", true),
+				StatsArt
+					? new Row("Extras", new[] { "Gestures", "Sync Folder", "Stats / VNDB" }, () => -1,
+						k => { if (k == 0) Wa2Phone.OpenGuide(Wa2EngineMain.Engine); else if (k == 1) Wa2FolderAccess.Pick(); else Wa2StatsPage.Open(); },
+						"Gestures: touch guide. Sync Folder: iCloud WA2 Sync. Stats / VNDB: reading time, your VNDB list.", true)
+					: new Row("Guide / Sync", new[] { "Gestures", "Sync Folder" }, () => -1, k => { if (k == 0) Wa2Phone.OpenGuide(Wa2EngineMain.Engine); else Wa2FolderAccess.Pick(); },
+						"Gestures: the touch guide. Sync Folder: pick iCloud Drive/WA2 Sync (saves from the PC).", true),
 		}),
 	};
 
@@ -52,13 +60,13 @@ public static class Wa2PhoneOptions
 		if (!ResourceLoader.Exists("res://assets/grp/phone_opt.png")) return;    // art not generated
 		var page = new TextureRect
 		{
-			Name = "Option4", Texture = GD.Load<Texture2D>("res://assets/grp/phone_opt.png"),
+			Name = "Option4", Texture = GD.Load<Texture2D>(Art("phone_opt.png")),
 			Position = new Vector2(128, 128), Size = new Vector2(1024, 464), Visible = false,
 			ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
 		};
 		m.PageList.AddChild(page);
 		PageIndex = page.GetIndex();
-		var lit = GD.Load<Texture2D>("res://assets/grp/phone_opt_on.png");
+		var lit = GD.Load<Texture2D>(Art("phone_opt_on.png"));
 		var click = m.PageVoiceYesBtn.ClickStream;
 		int y = 0;
 		foreach (var (title, rows) in Page())
@@ -88,22 +96,10 @@ public static class Wa2PhoneOptions
 		}
 		_details = new Wa2Label { Position = new Vector2(150, 441), FontSize = 18, Color = new Color(0.72f, 0.8f, 0.84f), MaxChars = 46, MaxLines = 1 };
 		page.AddChild(_details);
-		AddStatsButton(page);
+		if (StatsArt) Wa2StatsPage.Attach(m);
 		Wa2FolderAccess.OnPicked = () => ShowDetails("Sync folder: " + Wa2FolderAccess.PickedName);
 		AddTab(m);
 		Refresh();
-	}
-
-	// "Stats / VNDB" in the Details strip, right side (the Details text ends near x 570): opens Wa2StatsPanel.
-	private static void AddStatsButton(TextureRect page)
-	{
-		var label = new Wa2Label { Position = new Vector2(790, 441), FontSize = 18, Color = new Color(0.45f, 0.95f, 1f), MaxChars = 20, MaxLines = 1 };
-		page.AddChild(label);
-		label.SetText("Stats / VNDB");
-		var b = new Button { Flat = true, Position = new Vector2(776, 434), Size = new Vector2(190, 28), FocusMode = Control.FocusModeEnum.None };
-		foreach (var s in new[] { "normal", "hover", "pressed", "focus" }) b.AddThemeStyleboxOverride(s, new StyleBoxEmpty());
-		b.Pressed += () => { Wa2Quick.Haptic(); Wa2StatsPanel.Open(); };
-		page.AddChild(b);
 	}
 
 	// Fourth tab: the row of tabs moves left by one tab so all four fit inside the 1280 frame.
