@@ -136,6 +136,7 @@ public partial class Wa2GamepadTest : Node
 		Check("Options: a button has controller focus", focus);
 		Check("Options: the selection frame is drawn on it", Wa2Gamepad.RingOnFocus);
 		var first = Wa2Gamepad.Focused;
+		if (ShotDir != null) for (int k = 0; k < int.Parse(System.Environment.GetEnvironmentVariable("WA2_OPT_DOWNS") ?? "2"); k++) await Tap(JoyButton.DpadDown);   // shots: put the frame on a setting, not the page tab
 		await Shot("07-options");
 		string moved = "";
 		foreach (var d in new[] { JoyButton.DpadDown, JoyButton.DpadRight, JoyButton.DpadUp, JoyButton.DpadLeft })
