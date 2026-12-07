@@ -38,14 +38,21 @@ public partial class Wa2PcSync : Node
 	private string _pendingNote = "", _lastLogged = "", _lastSentSha = "";
 	private double _timer;
 
+	// The "WA2 Sync" folder in the game's own data folder (iPhone: Files > On My iPhone > the game > WA2 Sync). An iPhone
+	// Shortcut copies the iCloud folder in and out of it; the game needs no picker, no pcsync.cfg and no bookmark for it.
+	private static string AutoPath => OS.GetUserDataDir().PathJoin("WA2 Sync");
+	private static bool AutoFolder => DirAccess.DirExistsAbsolute(AutoPath);
+	private static Wa2EngineMain _eng;
+
 	public static void Attach(Wa2EngineMain e)
 	{
+		_eng = e;
 		if (_sync != null) return;
 		try
 		{
 			string cfgPath = OS.GetUserDataDir().PathJoin("pcsync.cfg");
 			bool hasCfg = FileAccess.FileExists(cfgPath), hasBookmark = Wa2FolderAccess.HasBookmark;
-			if (!hasCfg && !hasBookmark) { e.BootLog("PcSync: off (no pcsync.cfg)"); return; }
+			if (!hasCfg && !hasBookmark && !AutoFolder) { e.BootLog("PcSync: off (no pcsync.cfg, no WA2 Sync folder)"); return; }
 			Godot.Collections.Dictionary cfg = null;
 			if (hasCfg)
 			{
@@ -54,7 +61,7 @@ public partial class Wa2PcSync : Node
 			}
 			string folder = cfg != null && cfg.ContainsKey("folder") ? cfg["folder"].AsString() : "";
 			bool http = cfg != null && cfg.ContainsKey("url") && cfg.ContainsKey("key");
-			if (folder == "" && !http && !hasBookmark) { e.BootLog("PcSync: off (pcsync.cfg unreadable)"); return; }
+			if (folder == "" && !http && !hasBookmark && !AutoFolder) { e.BootLog("PcSync: off (pcsync.cfg unreadable)"); return; }
 			var s = new Wa2PcSync { _e = e, _folder = folder, Name = "Wa2PcSync" };
 				if (cfg != null && cfg.ContainsKey("device")) s._device = CleanName(cfg["device"].AsString());
 				s._claimLegacy = cfg != null && cfg.ContainsKey("claim_legacy_phone_files") && cfg["claim_legacy_phone_files"].AsBool();
@@ -67,7 +74,7 @@ public partial class Wa2PcSync : Node
 			}
 			e.AddChild(s);
 			_sync = s;
-			e.BootLog("PcSync: on, " + (folder != "" ? "folder " + folder : hasBookmark ? "iCloud folder (picked)" : s._url));
+			e.BootLog("PcSync: on, " + (folder != "" ? "folder " + folder : hasBookmark ? "iCloud folder (picked)" : http ? s._url : "WA2 Sync folder (Shortcut)"));
 		}
 		catch (Exception ex) { e.BootLog("PcSync: off (" + ex.Message + ")"); }
 	}
@@ -100,7 +107,31 @@ public partial class Wa2PcSync : Node
 	}
 
 	// why: "start", "resume", "load", "timer". At most every 15 s, except the first run and the Load screen.
-	public static void Request(string why) => _ = _sync?.Run(why);
+	public static void Request(string why)
+	{
+		// the WA2 Sync folder can appear after the game started (the Shortcut makes it): look again on Load and resume
+		if (_sync == null && _eng != null && (why == "load" || why == "resume") && AutoFolder) Attach(_eng);
+		_ = _sync?.Run(why);
+	}
+
+	// One line for Options > OPTION 4 > Sync Folder (iPhone).
+	public static string StatusLine()
+	{
+		string where = _sync != null && _sync._folder != "" ? _sync._folder : AutoPath;
+		if (!DirAccess.DirExistsAbsolute(where)) return "WA2 Sync folder not found. Run the Shortcut.";
+		long t = LastSyncUnix();
+		if (t <= 0) return "WA2 Sync folder found. Not synced yet.";
+		long ago = (long)Time.GetUnixTimeFromSystem() - t;
+		string when = ago < 90 ? "just now" : ago < 5400 ? (ago / 60) + " min ago" : ago < 129600 ? (ago / 3600) + " h ago" : (ago / 86400) + " days ago";
+		return "WA2 Sync folder found. Synced " + when + ".";
+	}
+	private static string LastPath => OS.GetUserDataDir().PathJoin("pcsync-last.txt");
+	private static long LastSyncUnix() => FileAccess.FileExists(LastPath) ? FileAccess.GetFileAsString(LastPath).Trim().ToInt() : 0;
+	private static void MarkSynced()
+	{
+		using var f = FileAccess.Open(LastPath, FileAccess.ModeFlags.Write);
+		f?.StoreString(((long)Time.GetUnixTimeFromSystem()).ToString());
+	}
 
 	public override void _Process(double delta)
 	{
@@ -124,6 +155,7 @@ public partial class Wa2PcSync : Node
 			if (state == null) { Log(err); return; }
 			await SyncProgress(t, false);
 			await SyncSaves(t, state);
+			MarkSynced();
 		}
 		catch (Exception ex) { Log($"{why}: error {ex.Message}"); }
 		finally { t?.End(); _busy = false; ShowNoteIfIdle(); if (_again) { _again = false; Request("save"); } }
@@ -149,6 +181,7 @@ public partial class Wa2PcSync : Node
 	{
 		if (_folder != "") return new FolderTransport(this, _folder);
 		if (Wa2FolderAccess.HasBookmark) return new FolderTransport(this, null);
+		if (AutoFolder) return new FolderTransport(this, AutoPath);
 		return _http != null ? new HttpTransport(this) : null;
 	}
 
@@ -237,11 +270,52 @@ public partial class Wa2PcSync : Node
 			string pp = _root.PathJoin("progress-phone.bin");
 			if (FileAccess.FileExists(pp)) DirAccess.RenameAbsolute(pp, mine.PathJoin("progress.bin"));
 		}
+		// The Shortcut brings the iCloud folder pcs/ in as ONE file, pcs.zip (a zip keeps the folders; Shortcuts alone flatten
+		// them). Unpack it into pcs/ (the old copy goes), then delete the zip. A half-written zip does not open: left alone.
+		private static void UnpackPcsZip(string root)
+		{
+			string zip = root.PathJoin("pcs.zip");
+			if (!FileAccess.FileExists(zip)) return;
+			var z = new ZipReader();
+			if (z.Open(zip) != Error.Ok) { GD.Print("pcsync: pcs.zip not readable yet"); return; }
+			string tmp = root.PathJoin("pcs.new");
+			try
+			{
+				ClearTree(tmp);
+				DirAccess.MakeDirRecursiveAbsolute(tmp);
+				foreach (string raw in z.GetFiles())
+				{
+					string n = raw.Replace("\\", "/");
+					if (n.StartsWith("pcs/")) n = n.Substring(4);
+					if (n == "" || n.StartsWith("/") || n.Contains("..")) continue;
+					if (n.EndsWith("/")) { DirAccess.MakeDirRecursiveAbsolute(tmp.PathJoin(n)); continue; }
+					DirAccess.MakeDirRecursiveAbsolute(tmp.PathJoin(n).GetBaseDir());
+					using var f = FileAccess.Open(tmp.PathJoin(n), FileAccess.ModeFlags.Write);
+					if (f == null) throw new Exception("cannot write " + n);
+					f.StoreBuffer(z.ReadFile(raw));
+				}
+				z.Close();
+				ClearTree(root.PathJoin("pcs"));
+				if (DirAccess.RenameAbsolute(tmp, root.PathJoin("pcs")) != Error.Ok) throw new Exception("rename failed");
+				DirAccess.RemoveAbsolute(zip);
+				GD.Print("pcsync: unpacked pcs.zip");
+			}
+			catch (Exception ex) { z.Close(); ClearTree(tmp); GD.Print("pcsync: pcs.zip unpack failed: " + ex.Message); }
+		}
+		// the game's own temp or replaced copy only (pcs.new, pcs inside the sync folder)
+		private static void ClearTree(string dir)
+		{
+			if (!DirAccess.DirExistsAbsolute(dir)) return;
+			foreach (string f in DirAccess.GetFilesAt(dir)) DirAccess.RemoveAbsolute(dir.PathJoin(f));
+			foreach (string d in DirAccess.GetDirectoriesAt(dir)) ClearTree(dir.PathJoin(d));
+			DirAccess.RemoveAbsolute(dir);
+		}
 		private bool Open()
 		{
 			_root ??= _fixed ?? Wa2FolderAccess.Begin();
 			if (_root != null && DirAccess.DirExistsAbsolute(_root))
 			{
+				UnpackPcsZip(_root);
 				if (!_ensured) { _ensured = true; EnsurePort(); }
 				return true;
 			}
@@ -727,6 +801,7 @@ public partial class Wa2PcSync : Node
 
 	public static void LoadScreenOpened()
 	{
+		if (_sync == null && _eng != null && AutoFolder) Attach(_eng);
 		if (_sync == null) return;
 		// Open() runs before the Load screen is pushed: show a waiting note on the next frame.
 		Callable.From(() => _sync.ShowNoteIfIdle()).CallDeferred();

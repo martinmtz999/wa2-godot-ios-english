@@ -44,10 +44,10 @@ public static class Wa2PhoneOptions
 				"Light taps on button presses and a few dramatic moments."),
 				StatsArt
 					? new Row("Extras", new[] { "Gestures", "Sync Folder", "Stats / VNDB" }, () => -1,
-						k => { if (k == 0) Wa2Phone.OpenGuide(Wa2EngineMain.Engine); else if (k == 1) Wa2FolderAccess.Pick(); else Wa2StatsPage.Open(); },
-						"Gestures: touch guide. Sync Folder: iCloud WA2 Sync. Stats / VNDB: reading time, your VNDB list.", true)
-					: new Row("Guide / Sync", new[] { "Gestures", "Sync Folder" }, () => -1, k => { if (k == 0) Wa2Phone.OpenGuide(Wa2EngineMain.Engine); else Wa2FolderAccess.Pick(); },
-						"Gestures: the touch guide. Sync Folder: pick iCloud Drive/WA2 Sync (saves from the PC).", true),
+						k => { if (k == 0) Wa2Phone.OpenGuide(Wa2EngineMain.Engine); else if (k == 1) ShowDetails(Wa2PcSync.StatusLine()); else Wa2StatsPage.Open(); },
+						"Gestures: touch guide. Sync Folder: is the WA2 Sync folder there? Stats / VNDB: reading time, your VNDB list.", true)
+					: new Row("Guide / Sync", new[] { "Gestures", "Sync Folder" }, () => -1, k => { if (k == 0) Wa2Phone.OpenGuide(Wa2EngineMain.Engine); else ShowDetails(Wa2PcSync.StatusLine()); },
+						"Gestures: the touch guide. Sync Folder: is the WA2 Sync folder there?", true),
 		}),
 	};
 
@@ -97,7 +97,6 @@ public static class Wa2PhoneOptions
 		_details = new Wa2Label { Position = new Vector2(150, 441), FontSize = 18, Color = new Color(0.72f, 0.8f, 0.84f), MaxChars = 46, MaxLines = 1 };
 		page.AddChild(_details);
 		if (StatsArt) Wa2StatsPage.Attach(m);
-		Wa2FolderAccess.OnPicked = () => ShowDetails("Sync folder: " + Wa2FolderAccess.PickedName);
 		AddTab(m);
 		Refresh();
 	}

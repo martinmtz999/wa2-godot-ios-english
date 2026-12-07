@@ -66,10 +66,10 @@ public static class Wa2FolderAccess
 				IntPtr types = Msg(objc_getClass("NSArray"), S("arrayWithObject:"), folder);
 				picker = Msg(Msg(pickerCls, S("alloc")), S("initForOpeningContentTypes:"), types);
 			}
-			else                            // iOS 13: the older initialiser, mode 0 = open
+			else                            // iOS 13: the older initialiser, mode 1 = open
 			{
 				IntPtr types = Msg(objc_getClass("NSArray"), S("arrayWithObject:"), Str("public.folder"));
-				picker = MsgInit2(Msg(pickerCls, S("alloc")), S("initWithDocumentTypes:inMode:"), types, UIntPtr.Zero);
+				picker = MsgInit2(Msg(pickerCls, S("alloc")), S("initWithDocumentTypes:inMode:"), types, (UIntPtr)1);
 			}
 			Msg(picker, S("setDelegate:"), _delegate);
 			IntPtr top = TopViewController();
